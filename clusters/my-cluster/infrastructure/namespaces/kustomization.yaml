@@ -32,4 +32,4 @@ resources:
 - apps-pgadmin.yaml
 - pgadmin-middleware.yaml
 - twitch-sub-bot.yaml
-- private-workload.yaml
+- proxy.yaml

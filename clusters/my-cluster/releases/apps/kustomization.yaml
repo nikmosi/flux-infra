@@ -22,4 +22,4 @@ resources:
 - longhorn-ingressroute.yaml
 - cnpg.yaml
 - pgadmin.yaml
-- private-workload.yaml
+- proxy.yaml
