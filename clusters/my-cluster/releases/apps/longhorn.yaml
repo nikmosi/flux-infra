@@ -43,6 +43,9 @@ spec:
       backupTarget: s3://${TIMEWEB_S3_BUCKET}@ru-1/
       backupTargetCredentialSecret: longhorn-backup-secret
       pollInterval: 300
+    metrics:
+      serviceMonitor:
+        enabled: true
 ---
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
