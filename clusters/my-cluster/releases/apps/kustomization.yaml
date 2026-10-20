@@ -40,4 +40,6 @@ resources:
 - immich-postgres.yaml
 - vaultwarden.yaml
 - private-workload.yaml
+- private-workload-dashboard.yaml
+- private-workload.yaml
 - zot.yaml
