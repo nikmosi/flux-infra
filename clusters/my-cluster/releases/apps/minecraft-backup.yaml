@@ -86,7 +86,9 @@ spec:
   failedJobsHistoryLimit: 3
   jobTemplate:
     spec:
-      activeDeadlineSeconds: 3600
+      activeDeadlineSeconds: 5400
+      backoffLimit: 1
+      ttlSecondsAfterFinished: 86400
       template:
         metadata:
           labels:
@@ -200,20 +202,36 @@ spec:
 
                   echo "==> 7. Triggering and verifying S3 Backup for snapshot '$${SNAP_NAME}'..."
                   MAX_ATTEMPTS=5
+                  MAX_STALL_TICKS=60
+                  MAX_POLL_TICKS=300
                   BACKUP_SUCCESS=false
 
                   for attempt in $$(seq 1 $${MAX_ATTEMPTS}); do
                     echo "--- S3 Backup attempt $${attempt}/$${MAX_ATTEMPTS} ---"
+
+                    # Record any existing Backup CRs for this snapshot so retries never pick a stale/terminating CR
+                    EXISTING_BACKUPS="|"
+                    for old_b in $$(kubectl get backups.longhorn.io -n "$${LONGHORN_NS}" -l "backup-volume=$${VOL}" -o jsonpath="{range .items[?(@.spec.snapshotName==\"$${SNAP_NAME}\")]}{.metadata.name}{\"\n\"}{end}"); do
+                      EXISTING_BACKUPS="$${EXISTING_BACKUPS}$${old_b}|"
+                    done
 
                     # Trigger snapshot backup via Longhorn backend API
                     curl -fsS -X POST "http://longhorn-backend.$${LONGHORN_NS}:9500/v1/volumes/$${VOL}?action=snapshotBackup" \
                       -H 'Content-Type: application/json' \
                       -d "{\"name\":\"$${SNAP_NAME}\"}" > /dev/null
 
-                    # Find the newly created Backup CR
+                    # Find the newly created, non-terminating Backup CR
                     BACKUP_NAME=""
                     for i in $$(seq 1 15); do
-                      BACKUP_NAME=$$(kubectl get backups.longhorn.io -n "$${LONGHORN_NS}" -l "backup-volume=$${VOL}" -o jsonpath="{range .items[?(@.spec.snapshotName==\"$${SNAP_NAME}\")]}{.metadata.name}{end}")
+                      CANDIDATES=$$(kubectl get backups.longhorn.io -n "$${LONGHORN_NS}" -l "backup-volume=$${VOL}" --sort-by=.metadata.creationTimestamp -o jsonpath="{range .items[?(@.spec.snapshotName==\"$${SNAP_NAME}\")]}{.metadata.name}{\" \"}{.metadata.deletionTimestamp}{\"\n\"}{end}")
+                      while IFS=' ' read -r cand_name cand_del; do
+                        [ -z "$${cand_name}" ] && continue
+                        [ -n "$${cand_del}" ] && continue
+                        case "$${EXISTING_BACKUPS}" in
+                          *"|$${cand_name}|"*) continue ;;
+                        esac
+                        BACKUP_NAME="$${cand_name}"
+                      done <<< "$${CANDIDATES}"
                       if [ -n "$${BACKUP_NAME}" ]; then
                         break
                       fi
@@ -221,13 +239,15 @@ spec:
                     done
 
                     if [ -z "$${BACKUP_NAME}" ]; then
-                      echo "WARNING: Could not find Backup CR for snapshot $${SNAP_NAME} within 30s."
+                      echo "WARNING: Could not find new Backup CR for snapshot $${SNAP_NAME} within 30s."
                       sleep 10
                       continue
                     fi
 
                     echo "Found Backup CR: $${BACKUP_NAME}. Monitoring progress..."
-                    for i in $$(seq 1 120); do
+                    LAST_PROGRESS=""
+                    STALL_TICKS=0
+                    for i in $$(seq 1 $${MAX_POLL_TICKS}); do
                       STATE=$$(kubectl get backup.longhorn.io -n "$${LONGHORN_NS}" "$${BACKUP_NAME}" -o jsonpath='{.status.state}' 2>/dev/null || echo "")
                       PROGRESS=$$(kubectl get backup.longhorn.io -n "$${LONGHORN_NS}" "$${BACKUP_NAME}" -o jsonpath='{.status.progress}' 2>/dev/null || echo "0")
                       if [ "$${STATE}" = "Completed" ]; then
@@ -239,15 +259,28 @@ spec:
                         echo "Backup $${BACKUP_NAME} failed: $${ERR_MSG}"
                         break
                       fi
+
+                      if [ "$${PROGRESS}" != "$${LAST_PROGRESS}" ]; then
+                        LAST_PROGRESS="$${PROGRESS}"
+                        STALL_TICKS=0
+                      else
+                        STALL_TICKS=$$((STALL_TICKS + 1))
+                      fi
+
                       if [ $$((i % 6)) -eq 0 ]; then
-                        echo "  Backup $${BACKUP_NAME} state: '$${STATE}', progress: $${PROGRESS}%..."
+                        echo "  Backup $${BACKUP_NAME} state: '$${STATE}', progress: $${PROGRESS}% (stall: $${STALL_TICKS}/$${MAX_STALL_TICKS})..."
+                      fi
+
+                      if [ "$${STALL_TICKS}" -ge "$${MAX_STALL_TICKS}" ]; then
+                        echo "WARNING: Backup $${BACKUP_NAME} stalled at $${PROGRESS}% (state: '$${STATE}') for ~10m. Aborting attempt..."
+                        break
                       fi
                       sleep 10
                     done
 
                     if [ "$${BACKUP_SUCCESS}" = "false" ]; then
                       echo "Cleaning up failed attempt CR $${BACKUP_NAME}..."
-                      kubectl delete backup.longhorn.io -n "$${LONGHORN_NS}" "$${BACKUP_NAME}" --wait=false || true
+                      kubectl delete backup.longhorn.io -n "$${LONGHORN_NS}" "$${BACKUP_NAME}" --wait=true --timeout=120s || true
                       if [ "$${attempt}" -lt "$${MAX_ATTEMPTS}" ]; then
                         echo "Waiting 60s for S3 lock to clear before retry $${attempt}/$${MAX_ATTEMPTS}..."
                         sleep 60
