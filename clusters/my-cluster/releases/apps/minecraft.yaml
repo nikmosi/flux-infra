@@ -179,12 +179,6 @@ spec:
                 gamerule playersSleepingPercentage 33
             - name: JVM_OPTS
               value: "-Dlog4j.configurationFile=/etc/minecraft/log4j2.xml"
-            - name: RESOURCE_PACK
-              value: "https://git.xinfra.ru/nikmosi/atm9-resourcepacks/raw/branch/main/atm9-quests-client-resourcepack.zip"
-            - name: RESOURCE_PACK_SHA1
-              value: "67648e645e1b560e95e1ac1dbbaf1e71237eb6b9"
-            - name: RESOURCE_PACK_ENFORCE
-              value: "false"
           resources:
             requests:
               cpu: 2000m
