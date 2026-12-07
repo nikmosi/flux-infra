@@ -43,5 +43,6 @@ resources:
 - vaultwarden.yaml
 - vps-alerts.yaml
 - vps-nodes-dashboard.yaml
+- xinfra-launcher.yaml
 - xray.yaml
 - zot.yaml
