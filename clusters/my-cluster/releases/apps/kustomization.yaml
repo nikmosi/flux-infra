@@ -43,5 +43,6 @@ resources:
 - vaultwarden.yaml
 - private-workload.yaml
 - private-workload-dashboard.yaml
+- xinfra-launcher.yaml
 - private-workload.yaml
 - zot.yaml
