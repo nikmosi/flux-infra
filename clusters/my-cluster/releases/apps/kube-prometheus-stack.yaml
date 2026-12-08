@@ -82,7 +82,7 @@ spec:
           - source_matchers:
               - alertname =~ QingpingDataStale|QingpingDeviceOffline
             target_matchers:
-              - alertname =~ QingpingHigh.*|QingpingLow.*
+              - alertname =~ Qingping(High|Low|Critical).*
             equal:
               - device_name
         route:
