@@ -118,6 +118,7 @@ spec:
         - alert: QingpingDeviceOffline
           expr: qingping_device_online == 0
           for: 15m
+          keep_firing_for: 10m
           labels:
             severity: warning
           annotations:
@@ -125,8 +126,9 @@ spec:
             description: "Device {{ $labels.device_name }} (MAC: {{ $labels.mac }}) is reported offline by Qingping Cloud for 15 minutes."
 
         - alert: QingpingDataStale
-          expr: (time() - qingping_device_last_report_timestamp_seconds) > 3600
+          expr: (time() - max by (namespace, mac, device_name, product) (last_over_time(qingping_device_last_report_timestamp_seconds[10m]))) > 3600
           for: 15m
+          keep_firing_for: 10m
           labels:
             severity: warning
           annotations:
