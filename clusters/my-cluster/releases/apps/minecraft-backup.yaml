@@ -79,7 +79,7 @@ metadata:
   annotations:
     kube-score/ignore: "pod-networkpolicy,container-image-tag,container-ephemeral-storage-request-and-limit,container-security-context-user-group-id,container-security-context-readonlyrootfilesystem,container-image-pull-policy"
 spec:
-  schedule: "0 */4 * * *"
+  schedule: "0 4 * * *"
   startingDeadlineSeconds: 300
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
