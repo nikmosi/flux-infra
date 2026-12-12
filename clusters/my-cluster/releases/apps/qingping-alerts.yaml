@@ -60,40 +60,40 @@ spec:
     - name: qingping-comfort.rules
       rules:
         - alert: QingpingHighTemperature
-          expr: qingping_temperature_celsius > 28
+          expr: espmeteo_temperature_celsius > 28
           for: 15m
           labels:
             severity: warning
           annotations:
-            summary: "High room temperature on {{ $labels.device_name }} ({{ $value | printf \"%.1f\" }} °C)"
-            description: "Temperature on {{ $labels.device_name }} is {{ $value | printf \"%.1f\" }} °C (exceeds 28 °C threshold for 15m)."
+            summary: "High room temperature in {{ $labels.room }} ({{ $value | printf \"%.1f\" }} °C)"
+            description: "Temperature on {{ $labels.device_name }} ({{ $labels.room }}) is {{ $value | printf \"%.1f\" }} °C (exceeds 28 °C threshold for 15m)."
 
         - alert: QingpingLowTemperature
-          expr: qingping_temperature_celsius < 17
+          expr: espmeteo_temperature_celsius < 17
           for: 15m
           labels:
             severity: warning
           annotations:
-            summary: "Low room temperature on {{ $labels.device_name }} ({{ $value | printf \"%.1f\" }} °C)"
-            description: "Temperature on {{ $labels.device_name }} is {{ $value | printf \"%.1f\" }} °C (below 17 °C threshold for 15m)."
+            summary: "Low room temperature in {{ $labels.room }} ({{ $value | printf \"%.1f\" }} °C)"
+            description: "Temperature on {{ $labels.device_name }} ({{ $labels.room }}) is {{ $value | printf \"%.1f\" }} °C (below 17 °C threshold for 15m)."
 
         - alert: QingpingLowHumidity
-          expr: qingping_humidity_percent < 25
+          expr: espmeteo_humidity_percent < 25
           for: 30m
           labels:
             severity: warning
           annotations:
-            summary: "Low indoor humidity on {{ $labels.device_name }} ({{ $value | printf \"%.1f\" }} %)"
-            description: "Relative humidity on {{ $labels.device_name }} is {{ $value | printf \"%.1f\" }} % (below 25% threshold for 30m). Air is dry, humidifier recommended."
+            summary: "Low indoor humidity in {{ $labels.room }} ({{ $value | printf \"%.1f\" }} %)"
+            description: "Relative humidity on {{ $labels.device_name }} ({{ $labels.room }}) is {{ $value | printf \"%.1f\" }} % (below 25% threshold for 30m). Air is dry, humidifier recommended."
 
         - alert: QingpingHighHumidity
-          expr: qingping_humidity_percent > 70
+          expr: espmeteo_humidity_percent > 70
           for: 15m
           labels:
             severity: warning
           annotations:
-            summary: "High indoor humidity on {{ $labels.device_name }} ({{ $value | printf \"%.1f\" }} %)"
-            description: "Relative humidity on {{ $labels.device_name }} is {{ $value | printf \"%.1f\" }} % (exceeds 70% threshold for 15m). Risk of dampness or mold."
+            summary: "High indoor humidity in {{ $labels.room }} ({{ $value | printf \"%.1f\" }} %)"
+            description: "Relative humidity on {{ $labels.device_name }} ({{ $labels.room }}) is {{ $value | printf \"%.1f\" }} % (exceeds 70% threshold for 15m). Risk of dampness or mold."
 
     - name: qingping-device.rules
       rules:
@@ -143,6 +143,15 @@ spec:
           annotations:
             summary: "Qingping Cloud API scrape failed"
             description: "Exporter failed to scrape data from Qingping Cloud OpenAPI for 5 minutes. Check API credentials or network connectivity."
+
+        - alert: EspmeteoScrapeFailed
+          expr: espmeteo_scrape_success == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "ESPMeteo sensor scrape failed"
+            description: "Exporter failed to scrape local ESPMeteo sensor for 5 minutes. Check Wi-Fi signal or power on the ESP device."
 
         - alert: QingpingExporterDown
           expr: up{job="qinping-air-monitor"} == 0

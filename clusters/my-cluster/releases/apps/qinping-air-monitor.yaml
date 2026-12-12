@@ -37,6 +37,9 @@ spec:
     imagePullSecrets:
       - name: zot-reader
     existingSecret: qinping-air-monitor
+    env:
+      espmeteoUrl: "http://192.168.3.15/sensors"
+      espmeteoRoom: "Brother's Room"
     serviceMonitor:
       enabled: true
     grafanaDashboard:
