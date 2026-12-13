@@ -12,15 +12,17 @@ data:
         color-scheme: light dark;
       }
       .page-content.home.rg-home {
-        --rg-bg: light-dark(#f5f5ff, #0a0d10);
-        --rg-surface: light-dark(#efefff, #14151a);
-        --rg-text: light-dark(#232563, #f9f9fb);
-        --rg-text-sec: light-dark(#434583, #d9d9db);
-        --rg-dim: light-dark(#5a5a7a, #9b9bb1);
-        --rg-accent: light-dark(#1f3f8a, #bbeeff);
-        --rg-active-bg: #9999ff;
-        --rg-active-fg: #0a0d10;
-        --rg-border: light-dark(#dbdbff, #24252d);
+        --rg-bg: light-dark(#f6f6f6, #090909);
+        --rg-surface: light-dark(#ececec, #121212);
+        --rg-screen: light-dark(#e4e4e4, #050505);
+        --rg-text: light-dark(#111111, #fafafa);
+        --rg-text-sec: light-dark(#3f3f3f, #b5b5b5);
+        --rg-dim: light-dark(#666666, #6e6e6e);
+        --rg-aura: light-dark(#777777, #888888);
+        --rg-accent: light-dark(#cc2222, #ff4d4d);
+        --rg-active-bg: light-dark(#cc2222, #ff4d4d);
+        --rg-active-fg: light-dark(#ffffff, #090909);
+        --rg-border: light-dark(#cccccc, #262626);
         --rg-font: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         background: var(--rg-bg);
         color: var(--rg-text);
@@ -71,7 +73,7 @@ data:
       .rg-logo-wrap {
         min-height: clamp(320px, 48vh, 560px);
         padding: 1.5rem 0.75rem;
-        background: light-dark(#e9e9ff, #07090b);
+        background: var(--rg-screen);
         border-bottom: 1px dashed var(--rg-border);
         display: flex;
         justify-content: center;
@@ -85,7 +87,7 @@ data:
         border: 0;
         background: transparent;
         font-family: inherit;
-        font-size: clamp(6.5px, 1.35vw, 13px);
+        font-size: clamp(7px, 1.4vw, 13.5px);
         line-height: 1.05;
         letter-spacing: 0;
         color: var(--rg-text);
@@ -95,8 +97,14 @@ data:
         display: block;
         height: 1.05em;
       }
-      .rg-k-c {
+      .rg-o-a {
+        color: var(--rg-aura);
+      }
+      .rg-o-e {
         color: var(--rg-accent);
+      }
+      .rg-o-d {
+        color: var(--rg-dim);
       }
       .rg-cli {
         display: flex;
@@ -546,40 +554,105 @@ data:
             });
         }
 
-        function initKnotLogo() {
+        function initOwlLogo() {
           const pre = document.getElementById("rg-logo");
           if (!pre) return;
 
-          const W = 84;
+          const W = 68;
           const H = 28;
           const RAMP = " \u00b7~+=*x%$@";
-          const RAMP_MAX = RAMP.length - 1;
-          const CAM_Z = 4.65;
           const ASPECT = (W / H) * 0.5;
 
-          // Analytic (2,3) trefoil torus knot SDF: continuous surface, zero point-cloud aliasing.
-          function sdfKnot(x, y, z) {
-            const r = Math.hypot(x, y);
-            const a = Math.atan2(y, x);
-            const dr = r - 1.52;
-            const ha = 1.5 * a;
-            const cx = 0.58 * Math.cos(ha);
-            const cy = 0.58 * Math.sin(ha);
-            const d1 = Math.hypot(dr - cx, z - cy);
-            const d2 = Math.hypot(dr + cx, z + cy);
-            return Math.min(d1, d2) - 0.42;
+          function sdCircle(px, py, cx, cy, r) {
+            return Math.hypot(px - cx, py - cy) - r;
+          }
+          function sdEllipse(px, py, cx, cy, rx, ry) {
+            return (Math.hypot((px - cx) / rx, (py - cy) / ry) - 1) * Math.min(rx, ry);
+          }
+          function sdTri(px, py, ax, ay, bx, by, cx, cy) {
+            function edge(x1, y1, x2, y2) {
+              const ex = x2 - x1, ey = y2 - y1;
+              const wx = px - x1, wy = py - y1;
+              const u = Math.max(0, Math.min(1, (wx * ex + wy * ey) / (ex * ex + ey * ey || 1)));
+              const dx = wx - ex * u, dy = wy - ey * u;
+              return [dx * dx + dy * dy, ex * wy - ey * wx];
+            }
+            const e1 = edge(ax, ay, bx, by);
+            const e2 = edge(bx, by, cx, cy);
+            const e3 = edge(cx, cy, ax, ay);
+            const d = Math.sqrt(Math.min(e1[0], e2[0], e3[0]));
+            const inside = (e1[1] >= 0 && e2[1] >= 0 && e3[1] >= 0) || (e1[1] <= 0 && e2[1] <= 0 && e3[1] <= 0);
+            return inside ? -d : d;
+          }
+          function smin(a, b, k) {
+            const h = Math.max(k - Math.abs(a - b), 0) / k;
+            return Math.min(a, b) - h * h * k * 0.25;
+          }
+          function blinkAmount(t) {
+            const u = (t + 0.5) % 4.6;
+            return u < 0.14 ? Math.sin((u / 0.14) * Math.PI) : 0;
+          }
+          function glanceOffset(t) {
+            const u = (t + 0.2) % 9.0;
+            if (u > 3.0 && u < 4.8) return Math.sin(((u - 3.0) / 1.8) * Math.PI) * 0.11;
+            if (u > 6.5 && u < 8.1) return -Math.sin(((u - 6.5) / 1.6) * Math.PI) * 0.11;
+            return 0;
           }
 
-          function sdfNormal(x, y, z) {
-            const e = 0.002;
-            const dx = sdfKnot(x + e, y, z) - sdfKnot(x - e, y, z);
-            const dy = sdfKnot(x, y + e, z) - sdfKnot(x, y - e, z);
-            const dz = sdfKnot(x, y, z + e) - sdfKnot(x, y, z - e);
-            const l = Math.hypot(dx, dy, dz) || 1;
-            return [dx / l, dy / l, dz / l];
+          function sampleOwl(px, py, t) {
+            const bob = Math.sin(t * 0.85) * 0.03;
+            const x = px;
+            const y = py - bob;
+            const blink = blinkAmount(t);
+            const gx = glanceOffset(t);
+
+            const body = sdEllipse(x, y, 0, -0.10, 0.62, 0.72);
+            const head = sdEllipse(x, y, 0, 0.34, 0.52, 0.40);
+            const earL = sdTri(x, y, -0.46, 0.45, -0.58, 0.90, -0.18, 0.65);
+            const earR = sdTri(x, y, 0.46, 0.45, 0.58, 0.90, 0.18, 0.65);
+            const footL = sdEllipse(x, y, -0.22, -0.82, 0.12, 0.06);
+            const footR = sdEllipse(x, y, 0.22, -0.82, 0.12, 0.06);
+            let owl = smin(body, head, 0.18);
+            owl = smin(owl, Math.min(earL, earR), 0.08);
+            owl = Math.min(owl, footL, footR);
+
+            const wave = Math.sin(Math.atan2(y, x) * 6 + t * 0.85) * 0.035;
+            const auraD = Math.abs(owl - (0.14 + wave));
+            if (owl > 0.02) {
+              if (auraD < 0.065) {
+                const str = 1 - auraD / 0.065;
+                const ci = Math.max(1, Math.min(5, Math.round(str * 5)));
+                return [RAMP[ci], "rg-o-a"];
+              }
+              return [" ", ""];
+            }
+
+            const eyeY = 0.34;
+            if (Math.min(sdCircle(x, y, -0.21, eyeY, 0.17), sdCircle(x, y, 0.21, eyeY, 0.17)) < 0) {
+              const lidOpen = 1 - blink;
+              const ey = Math.abs(y - eyeY);
+              if (ey > 0.16 * lidOpen) {
+                return [ey < 0.16 * lidOpen + 0.04 ? "=" : " ", "rg-o-d"];
+              }
+              if (Math.min(sdCircle(x, y, -0.21 + gx, eyeY, 0.065), sdCircle(x, y, 0.21 + gx, eyeY, 0.065)) < 0) {
+                return ["@", "rg-o-e"];
+              }
+              return [" ", ""];
+            }
+
+            if (sdTri(x, y, -0.08, 0.21, 0.08, 0.21, 0, 0.06) < 0) {
+              return ["$", "rg-o-e"];
+            }
+
+            if (sdEllipse(x, y, 0, -0.26, 0.34, 0.36) < 0) {
+              return [Math.sin(x * 16) * Math.sin(y * 14) > 0.25 ? "+" : "~", "rg-o-d"];
+            }
+
+            const edge = Math.min(1, -owl * 4.2);
+            const shade = Math.min(1, 0.45 + edge * 0.55 - y * 0.12);
+            return [RAMP[Math.max(3, Math.min(9, Math.round(shade * 9)))], ""];
           }
 
-          // Pre-allocate fixed row nodes once to avoid full-tree teardown each frame.
           const rowEls = new Array(H);
           const rowCache = new Array(H).fill("");
           pre.replaceChildren();
@@ -591,80 +664,28 @@ data:
           }
 
           function renderFrame(t) {
-            const ax = t * 0.14 + 0.45;
-            const ay = t * 0.22;
-            const cx = Math.cos(ax), sx = Math.sin(ax);
-            const cy = Math.cos(ay), sy = Math.sin(ay);
-
-            // Pre-rotate camera origin (0, 0, CAM_Z) into object space once per frame.
-            const y1o = CAM_Z * sx;
-            const z1o = CAM_Z * cx;
-            const ox = -z1o * sy;
-            const oy = y1o;
-            const oz = z1o * cy;
-
             for (let py = 0; py < H; py++) {
-              const ny = (0.5 - (py + 0.5) / H) * 2.0;
+              const ny = (0.5 - (py + 0.5) / H) * 2.15;
               let keySig = "";
               const runs = [];
-              let runCyan = false;
+              let runCls = "";
               let runText = "";
 
               for (let px = 0; px < W; px++) {
-                const nx = ((px + 0.5) / W - 0.5) * 2.0 * ASPECT;
-                const rl = Math.hypot(nx, ny, 1.8);
-                const rdx = nx / rl;
-                const rdy = ny / rl;
-                const rdz = -1.8 / rl;
-
-                const dy1 = rdy * cx + rdz * sx;
-                const dz1 = -rdy * sx + rdz * cx;
-                const dx = rdx * cy - dz1 * sy;
-                const dy = dy1;
-                const dz = rdx * sy + dz1 * cy;
-
-                let dist = 0;
-                let hit = false;
-                for (let step = 0; step < 36; step++) {
-                  const d = sdfKnot(ox + dx * dist, oy + dy * dist, oz + dz * dist);
-                  if (d < 0.008) {
-                    hit = true;
-                    break;
-                  }
-                  dist += d * 0.85;
-                  if (dist > 9.5) break;
-                }
-
-                let ch = " ";
-                let isCyan = false;
-                if (hit) {
-                  const hx = ox + dx * dist;
-                  const hy = oy + dy * dist;
-                  const hz = oz + dz * dist;
-                  const n = sdfNormal(hx, hy, hz);
-                  const nx1 = n[0] * cy + n[2] * sy;
-                  const nz1 = -n[0] * sy + n[2] * cy;
-                  const ny2 = n[1] * cx - nz1 * sx;
-                  const nz2 = n[1] * sx + nz1 * cx;
-
-                  const key = Math.max(0, nx1 * -0.42 + ny2 * 0.66 + nz2 * 0.62);
-                  const rim = 1 - Math.min(1, Math.abs(nz2));
-                  const lum = Math.min(1, 0.14 + key * 0.82 + rim * 0.18);
-                  const ci = Math.max(1, Math.min(RAMP_MAX, Math.round(lum * RAMP_MAX)));
-                  ch = RAMP[ci];
-                  isCyan = rim > 0.56;
-                }
-
-                keySig += isCyan ? "\u0001" + ch : ch;
-                if (runText && isCyan === runCyan) {
+                const nx = ((px + 0.5) / W - 0.5) * 2.15 * ASPECT;
+                const cell = sampleOwl(nx, ny, t);
+                const ch = cell[0];
+                const cls = cell[1];
+                keySig += cls + "\u0001" + ch;
+                if (runText && cls === runCls) {
                   runText += ch;
                 } else {
-                  if (runText) runs.push([runCyan, runText]);
-                  runCyan = isCyan;
+                  if (runText) runs.push([runCls, runText]);
+                  runCls = cls;
                   runText = ch;
                 }
               }
-              if (runText) runs.push([runCyan, runText]);
+              if (runText) runs.push([runCls, runText]);
 
               if (keySig === rowCache[py]) continue;
               rowCache[py] = keySig;
@@ -673,7 +694,7 @@ data:
               for (let i = 0; i < runs.length; i++) {
                 if (runs[i][0]) {
                   const sp = document.createElement("span");
-                  sp.className = "rg-k-c";
+                  sp.className = runs[i][0];
                   sp.textContent = runs[i][1];
                   frag.appendChild(sp);
                 } else {
@@ -712,7 +733,7 @@ data:
             rafId = 0;
             if (document.hidden || !inView) return;
             if (!startMs) startMs = now;
-            if (now - lastMs >= 42) {
+            if (now - lastMs >= 60) {
               lastMs = now;
               renderFrame((now - startMs) * 0.001);
             }
@@ -730,7 +751,7 @@ data:
         }
 
         if (typeof document !== "undefined") {
-          initKnotLogo();
+          initOwlLogo();
           initShowcase();
         }
       })();
