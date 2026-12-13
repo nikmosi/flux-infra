@@ -91,14 +91,12 @@ data:
         color: var(--rg-text);
         white-space: pre;
       }
+      .rg-logo-row {
+        display: block;
+        height: 1.05em;
+      }
       .rg-k-c {
         color: var(--rg-accent);
-      }
-      .rg-k-i {
-        color: var(--rg-active-bg);
-      }
-      .rg-k-d {
-        color: var(--rg-dim);
       }
       .rg-cli {
         display: flex;
@@ -552,176 +550,138 @@ data:
           const pre = document.getElementById("rg-logo");
           if (!pre) return;
 
-          const W = 86;
-          const H = 30;
+          const W = 84;
+          const H = 28;
           const RAMP = " \u00b7~+=*x%$@";
           const RAMP_MAX = RAMP.length - 1;
-          const U_STEPS = 300;
-          const V_STEPS = 48;
-          const TUBE_R = 0.56;
-          const CAM_Z = 6.4;
-          const SCALE_Y = 26.5;
-          const SCALE_X = SCALE_Y * 2.02;
+          const CAM_Z = 4.65;
+          const ASPECT = (W / H) * 0.5;
 
-          // Precompute (2,3) trefoil torus knot surface points + normals once.
-          const pts = [];
-          function knotCenter(u) {
-            const r = Math.cos(3 * u) + 2.15;
-            return [r * Math.cos(2 * u), r * Math.sin(2 * u), -Math.sin(3 * u)];
-          }
-          for (let i = 0; i < U_STEPS; i++) {
-            const u = (i / U_STEPS) * Math.PI * 2;
-            const c = knotCenter(u);
-            const c2 = knotCenter(u + 0.002);
-            let tx = c2[0] - c[0];
-            let ty = c2[1] - c[1];
-            let tz = c2[2] - c[2];
-            const tLen = Math.hypot(tx, ty, tz) || 1;
-            tx /= tLen; ty /= tLen; tz /= tLen;
-
-            // Parallel frame normal & binormal
-            let nx0 = -c[0], ny0 = -c[1], nz0 = -c[2];
-            const dot = nx0 * tx + ny0 * ty + nz0 * tz;
-            nx0 -= dot * tx; ny0 -= dot * ty; nz0 -= dot * tz;
-            const nLen = Math.hypot(nx0, ny0, nz0) || 1;
-            nx0 /= nLen; ny0 /= nLen; nz0 /= nLen;
-
-            const bx = ty * nz0 - tz * ny0;
-            const by = tz * nx0 - tx * nz0;
-            const bz = tx * ny0 - ty * nx0;
-
-            for (let j = 0; j < V_STEPS; j++) {
-              const v = (j / V_STEPS) * Math.PI * 2;
-              const cv = Math.cos(v);
-              const sv = Math.sin(v);
-              const nx = cv * nx0 + sv * bx;
-              const ny = cv * ny0 + sv * by;
-              const nz = cv * nz0 + sv * bz;
-              pts.push(
-                c[0] + TUBE_R * nx,
-                c[1] + TUBE_R * ny,
-                c[2] + TUBE_R * nz,
-                nx,
-                ny,
-                nz
-              );
-            }
+          // Analytic (2,3) trefoil torus knot SDF: continuous surface, zero point-cloud aliasing.
+          function sdfKnot(x, y, z) {
+            const r = Math.hypot(x, y);
+            const a = Math.atan2(y, x);
+            const dr = r - 1.52;
+            const ha = 1.5 * a;
+            const cx = 0.58 * Math.cos(ha);
+            const cy = 0.58 * Math.sin(ha);
+            const d1 = Math.hypot(dr - cx, z - cy);
+            const d2 = Math.hypot(dr + cx, z + cy);
+            return Math.min(d1, d2) - 0.42;
           }
 
-          const zbuf = new Float32Array(W * H);
-          const cbuf = new Uint8Array(W * H);
-          const tbuf = new Uint8Array(W * H);
-          const TIER_CLASS = ["", "", "rg-k-c", "rg-k-i", "rg-k-d"];
+          function sdfNormal(x, y, z) {
+            const e = 0.002;
+            const dx = sdfKnot(x + e, y, z) - sdfKnot(x - e, y, z);
+            const dy = sdfKnot(x, y + e, z) - sdfKnot(x, y - e, z);
+            const dz = sdfKnot(x, y, z + e) - sdfKnot(x, y, z - e);
+            const l = Math.hypot(dx, dy, dz) || 1;
+            return [dx / l, dy / l, dz / l];
+          }
 
-          let hoverX = 0;
-          let hoverY = 0;
-          const wrap = pre.parentElement;
-          if (wrap) {
-            wrap.addEventListener("pointermove", function (e) {
-              const rect = wrap.getBoundingClientRect();
-              hoverX = ((e.clientX - rect.left) / rect.width - 0.5) * 0.55;
-              hoverY = ((e.clientY - rect.top) / rect.height - 0.5) * 0.45;
-            });
-            wrap.addEventListener("pointerleave", function () {
-              hoverX = 0;
-              hoverY = 0;
-            });
+          // Pre-allocate fixed row nodes once to avoid full-tree teardown each frame.
+          const rowEls = new Array(H);
+          const rowCache = new Array(H).fill("");
+          pre.replaceChildren();
+          for (let y = 0; y < H; y++) {
+            const rowEl = document.createElement("span");
+            rowEl.className = "rg-logo-row";
+            pre.appendChild(rowEl);
+            rowEls[y] = rowEl;
           }
 
           function renderFrame(t) {
-            zbuf.fill(-1e9);
-            cbuf.fill(0);
-            tbuf.fill(0);
-
-            const ax = t * 0.14 + hoverY;
-            const ay = t * 0.22 + hoverX;
+            const ax = t * 0.14 + 0.45;
+            const ay = t * 0.22;
             const cx = Math.cos(ax), sx = Math.sin(ax);
             const cy = Math.cos(ay), sy = Math.sin(ay);
 
-            for (let k = 0; k < pts.length; k += 6) {
-              const x0 = pts[k], y0 = pts[k + 1], z0 = pts[k + 2];
-              const nx0 = pts[k + 3], ny0 = pts[k + 4], nz0 = pts[k + 5];
+            // Pre-rotate camera origin (0, 0, CAM_Z) into object space once per frame.
+            const y1o = CAM_Z * sx;
+            const z1o = CAM_Z * cx;
+            const ox = -z1o * sy;
+            const oy = y1o;
+            const oz = z1o * cy;
 
-              // Rotate Y then X
-              const x1 = x0 * cy + z0 * sy;
-              const z1 = -x0 * sy + z0 * cy;
-              const y2 = y0 * cx - z1 * sx;
-              const z2 = y0 * sx + z1 * cx;
-
-              const invZ = 1 / (CAM_Z - z2);
-              const px = Math.floor(W * 0.5 + x1 * invZ * SCALE_X);
-              const py = Math.floor(H * 0.5 - y2 * invZ * SCALE_Y);
-              if (px < 0 || px >= W || py < 0 || py >= H) continue;
-
-              const idx = py * W + px;
-              if (invZ <= zbuf[idx]) continue;
-              zbuf[idx] = invZ;
-
-              const nx1 = nx0 * cy + nz0 * sy;
-              const nz1 = -nx0 * sy + nz0 * cy;
-              const ny2 = ny0 * cx - nz1 * sx;
-              const nz2 = ny0 * sx + nz1 * cx;
-
-              // Key light (-0.42, 0.66, 0.62) + subtle ambient
-              const key = Math.max(0, nx1 * -0.42 + ny2 * 0.66 + nz2 * 0.62);
-              const rim = 1 - Math.min(1, Math.abs(nz2));
-              const lum = Math.min(1, 0.12 + key * 0.88 + rim * 0.22);
-              const ci = Math.max(1, Math.min(RAMP_MAX, Math.round(lum * RAMP_MAX)));
-              cbuf[idx] = ci;
-
-              // Color tiers: 1=core white, 2=ice-cyan rim, 3=indigo back-curve, 4=dim shadow
-              if (rim > 0.48 && lum > 0.22) {
-                tbuf[idx] = 2;
-              } else if (z2 < -0.15) {
-                tbuf[idx] = 3;
-              } else if (lum < 0.34) {
-                tbuf[idx] = 4;
-              } else {
-                tbuf[idx] = 1;
-              }
-            }
-
-            const frag = document.createDocumentFragment();
-            for (let y = 0; y < H; y++) {
-              let runTier = -1;
+            for (let py = 0; py < H; py++) {
+              const ny = (0.5 - (py + 0.5) / H) * 2.0;
+              let keySig = "";
+              const runs = [];
+              let runCyan = false;
               let runText = "";
-              const row = y * W;
-              for (let x = 0; x < W; x++) {
-                const idx = row + x;
-                const ch = RAMP[cbuf[idx]];
-                const tier = cbuf[idx] === 0 ? 0 : tbuf[idx];
-                if (tier === runTier) {
+
+              for (let px = 0; px < W; px++) {
+                const nx = ((px + 0.5) / W - 0.5) * 2.0 * ASPECT;
+                const rl = Math.hypot(nx, ny, 1.8);
+                const rdx = nx / rl;
+                const rdy = ny / rl;
+                const rdz = -1.8 / rl;
+
+                const dy1 = rdy * cx + rdz * sx;
+                const dz1 = -rdy * sx + rdz * cx;
+                const dx = rdx * cy - dz1 * sy;
+                const dy = dy1;
+                const dz = rdx * sy + dz1 * cy;
+
+                let dist = 0;
+                let hit = false;
+                for (let step = 0; step < 36; step++) {
+                  const d = sdfKnot(ox + dx * dist, oy + dy * dist, oz + dz * dist);
+                  if (d < 0.008) {
+                    hit = true;
+                    break;
+                  }
+                  dist += d * 0.85;
+                  if (dist > 9.5) break;
+                }
+
+                let ch = " ";
+                let isCyan = false;
+                if (hit) {
+                  const hx = ox + dx * dist;
+                  const hy = oy + dy * dist;
+                  const hz = oz + dz * dist;
+                  const n = sdfNormal(hx, hy, hz);
+                  const nx1 = n[0] * cy + n[2] * sy;
+                  const nz1 = -n[0] * sy + n[2] * cy;
+                  const ny2 = n[1] * cx - nz1 * sx;
+                  const nz2 = n[1] * sx + nz1 * cx;
+
+                  const key = Math.max(0, nx1 * -0.42 + ny2 * 0.66 + nz2 * 0.62);
+                  const rim = 1 - Math.min(1, Math.abs(nz2));
+                  const lum = Math.min(1, 0.14 + key * 0.82 + rim * 0.18);
+                  const ci = Math.max(1, Math.min(RAMP_MAX, Math.round(lum * RAMP_MAX)));
+                  ch = RAMP[ci];
+                  isCyan = rim > 0.56;
+                }
+
+                keySig += isCyan ? "\u0001" + ch : ch;
+                if (runText && isCyan === runCyan) {
                   runText += ch;
                 } else {
-                  if (runText) {
-                    if (runTier <= 1) {
-                      frag.appendChild(document.createTextNode(runText));
-                    } else {
-                      const sp = document.createElement("span");
-                      sp.className = TIER_CLASS[runTier];
-                      sp.textContent = runText;
-                      frag.appendChild(sp);
-                    }
-                  }
-                  runTier = tier;
+                  if (runText) runs.push([runCyan, runText]);
+                  runCyan = isCyan;
                   runText = ch;
                 }
               }
-              if (runText) {
-                if (runTier <= 1) {
-                  frag.appendChild(document.createTextNode(runText));
-                } else {
+              if (runText) runs.push([runCyan, runText]);
+
+              if (keySig === rowCache[py]) continue;
+              rowCache[py] = keySig;
+
+              const frag = document.createDocumentFragment();
+              for (let i = 0; i < runs.length; i++) {
+                if (runs[i][0]) {
                   const sp = document.createElement("span");
-                  sp.className = TIER_CLASS[runTier];
-                  sp.textContent = runText;
+                  sp.className = "rg-k-c";
+                  sp.textContent = runs[i][1];
                   frag.appendChild(sp);
+                } else {
+                  frag.appendChild(document.createTextNode(runs[i][1]));
                 }
               }
-              if (y < H - 1) {
-                frag.appendChild(document.createTextNode("\n"));
-              }
+              rowEls[py].replaceChildren(frag);
             }
-            pre.replaceChildren(frag);
           }
 
           const reduced =
@@ -729,7 +689,7 @@ data:
             window.matchMedia &&
             window.matchMedia("(prefers-reduced-motion: reduce)").matches;
           if (reduced) {
-            renderFrame(1.1);
+            renderFrame(0);
             return;
           }
 
@@ -765,7 +725,7 @@ data:
             }
           });
 
-          renderFrame(0.6);
+          renderFrame(0);
           rafId = requestAnimationFrame(tick);
         }
 
