@@ -8,197 +8,514 @@ data:
   home.tmpl: |
     {{template "base/head" .}}
     <style>
-      .shadcn-hero {
-        position: relative;
-        padding: 6rem 1.5rem 4.5rem;
-        text-align: center;
-        background: radial-gradient(ellipse at top, rgba(99, 102, 241, 0.15) 0%, rgba(0, 0, 0, 0) 70%);
-        border-bottom: 1px solid var(--color-border, rgba(255, 255, 255, 0.1));
+      :where(:root) {
+        color-scheme: light dark;
       }
-      .shadcn-badge {
-        display: inline-flex;
+      .page-content.home.rg-home {
+        --rg-bg: light-dark(#f5f5ff, #0a0d10);
+        --rg-surface: light-dark(#efefff, #14151a);
+        --rg-text: light-dark(#232563, #f9f9fb);
+        --rg-text-sec: light-dark(#434583, #d9d9db);
+        --rg-dim: light-dark(#5a5a7a, #9b9bb1);
+        --rg-accent: light-dark(#1f3f8a, #bbeeff);
+        --rg-active-bg: #9999ff;
+        --rg-active-fg: #0a0d10;
+        --rg-border: light-dark(#dbdbff, #24252d);
+        --rg-font: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        background: var(--rg-bg);
+        color: var(--rg-text);
+        font-family: var(--rg-font);
+        font-size: 15px;
+        line-height: 1.45;
+        min-height: calc(100vh - 120px);
+        margin: 0;
+        padding: 0;
+      }
+      .rg-col {
+        max-width: 820px;
+        margin: 0 auto;
+        padding: 2.5rem 1.25rem 4rem;
+      }
+      .rg-term {
+        background: var(--rg-surface);
+        border: 1px dashed var(--rg-border);
+        border-radius: 0;
+        box-shadow: none;
+        margin-bottom: 2.25rem;
+      }
+      .rg-term-bar {
+        display: flex;
+        justify-content: space-between;
         align-items: center;
-        gap: 0.5rem;
-        padding: 0.35rem 0.85rem;
-        border-radius: 9999px;
+        gap: 1rem;
+        flex-wrap: wrap;
+        padding: 0.6rem 0.9rem;
+        border-bottom: 1px dashed var(--rg-border);
         font-size: 0.875rem;
-        font-weight: 500;
-        border: 1px solid var(--color-border, rgba(255, 255, 255, 0.15));
-        background: var(--color-box-header, rgba(30, 41, 59, 0.5));
-        color: var(--color-text, #f8fafc);
-        backdrop-filter: blur(8px);
-        margin-bottom: 1.5rem;
       }
-      .shadcn-title {
-        font-size: 3rem;
-        font-weight: 800;
-        line-height: 1.15;
-        letter-spacing: -0.025em;
-        color: var(--color-text, #f8fafc);
-        max-width: 800px;
-        margin: 0 auto 1.25rem;
+      .rg-term-title {
+        color: var(--rg-dim);
       }
-      .shadcn-title-gradient {
-        background: linear-gradient(135deg, #6366f1 0%, #a855f7 50%, #ec4899 100%);
-        -webkit-background-clip: text;
-        -webkit-text-fill-color: transparent;
+      .rg-link {
+        color: var(--rg-accent);
+        text-decoration: underline dashed;
+        text-underline-offset: 4px;
       }
-      .shadcn-subtitle {
-        font-size: 1.125rem;
-        line-height: 1.6;
-        color: var(--color-text-secondary, #94a3b8);
-        max-width: 640px;
-        margin: 0 auto 2.5rem;
+      .rg-link:hover,
+      .rg-link:focus-visible {
+        color: var(--rg-text);
       }
-      .shadcn-btn-primary {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 0.5rem;
-        background-color: var(--color-primary, #6366f1);
-        color: #ffffff !important;
-        font-weight: 500;
-        font-size: 0.95rem;
-        padding: 0.75rem 1.5rem;
-        border-radius: 0.5rem;
-        text-decoration: none !important;
-        transition: all 0.2s ease;
-        box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+      .rg-term-body {
+        padding: 0.9rem;
       }
-      .shadcn-btn-primary:hover {
-        filter: brightness(1.1);
-        transform: translateY(-1px);
-      }
-      .shadcn-btn-secondary {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 0.5rem;
-        background-color: transparent;
-        color: var(--color-text, #f8fafc) !important;
-        font-weight: 500;
-        font-size: 0.95rem;
-        padding: 0.75rem 1.5rem;
-        border-radius: 0.5rem;
-        border: 1px solid var(--color-border, rgba(255, 255, 255, 0.15));
-        text-decoration: none !important;
-        transition: all 0.2s ease;
-      }
-      .shadcn-btn-secondary:hover {
-        background-color: rgba(255, 255, 255, 0.05);
-        transform: translateY(-1px);
-      }
-      .shadcn-grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-        gap: 1.5rem;
-        max-width: 1100px;
-        margin: 4rem auto;
-        padding: 0 1.5rem;
-      }
-      .shadcn-card {
-        background: var(--color-box-body, rgba(15, 23, 42, 0.6));
-        border: 1px solid var(--color-border, rgba(255, 255, 255, 0.1));
-        border-radius: 0.75rem;
-        padding: 1.75rem;
-        transition: all 0.2s ease;
+      .rg-cli {
         display: flex;
-        flex-direction: column;
-        gap: 0.75rem;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 1rem;
+        flex-wrap: wrap;
       }
-      .shadcn-card:hover {
-        border-color: rgba(99, 102, 241, 0.4);
-        box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.1);
-        transform: translateY(-2px);
+      .rg-cmd {
+        font-family: inherit;
+        font-size: 1rem;
+        color: var(--rg-text);
+        word-break: break-word;
       }
-      .shadcn-card-icon {
-        width: 2.5rem;
-        height: 2.5rem;
-        border-radius: 0.5rem;
-        background: rgba(99, 102, 241, 0.1);
-        color: #818cf8;
+      .rg-prompt {
+        color: var(--rg-accent);
+        font-weight: 700;
+      }
+      .rg-count {
+        font-size: 0.875rem;
+        color: var(--rg-dim);
+        white-space: nowrap;
+      }
+      .rg-tags {
         display: flex;
-        align-items: center;
-        justify-content: center;
-        font-size: 1.25rem;
+        flex-wrap: wrap;
+        gap: 0.45rem;
+        margin-top: 0.85rem;
       }
-      .shadcn-card-title {
-        font-size: 1.125rem;
+      .rg-tags:empty {
+        display: none;
+      }
+      .rg-tag,
+      .rg-clear,
+      .rg-inline-tag {
+        font-family: inherit;
+        font-size: 0.85rem;
+        line-height: 1.3;
+        padding: 0.15rem 0.5rem;
+        border: 1px dashed var(--rg-border);
+        border-radius: 0;
+        box-shadow: none;
+        background: transparent;
+        color: var(--rg-text-sec);
+        cursor: pointer;
+      }
+      .rg-tag:hover,
+      .rg-clear:hover,
+      .rg-inline-tag:hover {
+        border-color: var(--rg-accent);
+        color: var(--rg-accent);
+      }
+      .rg-tag:focus-visible,
+      .rg-clear:focus-visible,
+      .rg-inline-tag:focus-visible,
+      .rg-repo-name:focus-visible,
+      .rg-link:focus-visible {
+        outline: 1px dashed var(--rg-accent);
+        outline-offset: 2px;
+      }
+      .rg-tag.is-active,
+      .rg-inline-tag.is-active {
+        background: var(--rg-active-bg);
+        color: var(--rg-active-fg);
+        border: 1px solid var(--rg-active-bg);
         font-weight: 600;
-        color: var(--color-text, #f8fafc);
-        margin: 0;
       }
-      .shadcn-card-desc {
-        font-size: 0.875rem;
-        line-height: 1.5;
-        color: var(--color-text-secondary, #94a3b8);
-        margin: 0;
+      .rg-clear {
+        color: var(--rg-dim);
+      }
+      .rg-section-title {
+        font-family: inherit;
+        font-size: 0.9rem;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--rg-accent);
+        margin: 0 0 0.75rem;
+      }
+      .rg-list {
+        padding-left: 1.5rem;
+      }
+      .rg-entry {
+        padding: 0.9rem 0;
+        border-bottom: 1px dashed var(--rg-border);
+      }
+      .rg-entry-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 1rem;
+        flex-wrap: wrap;
+      }
+      .rg-repo-name {
+        font-weight: 700;
+        color: var(--rg-text);
+        text-decoration: underline dashed;
+        text-underline-offset: 4px;
+      }
+      .rg-repo-name:hover {
+        color: var(--rg-accent);
+      }
+      .rg-meta {
+        font-size: 0.85rem;
+        color: var(--rg-dim);
+        white-space: nowrap;
+      }
+      .rg-entry-desc {
+        margin: 0.35rem 0 0;
+        padding-left: 1.25rem;
+        color: var(--rg-text-sec);
+      }
+      .rg-entry-desc.is-empty {
+        color: var(--rg-dim);
+      }
+      .rg-entry-tags {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.45rem;
+        margin-top: 0.5rem;
+        padding-left: 1.25rem;
+      }
+      .rg-inline-tag {
+        padding: 0.1rem 0.4rem;
+        color: var(--rg-dim);
+      }
+      .rg-state {
+        padding: 1rem 0;
+        color: var(--rg-dim);
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+        flex-wrap: wrap;
+      }
+      @media (max-width: 600px) {
+        .rg-col {
+          padding: 1.5rem 0.9rem 3rem;
+        }
+        .rg-list,
+        .rg-entry-desc,
+        .rg-entry-tags {
+          padding-left: 0.75rem;
+        }
       }
     </style>
 
-    <div role="main" aria-label="{{ctx.Locale.Tr "home"}}" class="page-content home">
-        <div class="shadcn-hero">
-            <div class="shadcn-badge">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
-                <span>Self-Hosted Enterprise Git Platform</span>
+    <div role="main" aria-label="{{ctx.Locale.Tr "home"}}" class="page-content home rg-home" id="rg-showcase" data-api-base="{{AppSubUrl}}">
+      <div class="rg-col">
+        <section class="rg-term" aria-label="Repository filter">
+          <div class="rg-term-bar">
+            <span class="rg-term-title">git.xinfra.ru — public projects</span>
+            {{if .IsSigned}}
+              <a class="rg-link" href="{{AppSubUrl}}/dashboard">dashboard →</a>
+            {{else}}
+              <a class="rg-link" href="{{AppSubUrl}}/user/login">sign in →</a>
+            {{end}}
+          </div>
+          <div class="rg-term-body">
+            <div class="rg-cli">
+              <code class="rg-cmd"><span class="rg-prompt">$</span> <span id="rg-cmd-text">ls --public</span></code>
+              <span class="rg-count" id="rg-count">[— / —]</span>
             </div>
+            <div class="rg-tags" id="rg-tags" role="group" aria-label="Filter by tag"></div>
+          </div>
+        </section>
 
-            <h1 class="shadcn-title">
-                Приватный Git-сервер для вашей разработки на <span class="shadcn-title-gradient">Forgejo</span>
-            </h1>
-
-            <p class="shadcn-subtitle">
-                Полный контроль над исходным кодом, встроенный CI/CD, высокая производительность и быстрая интеграция в Kubernetes-кластер.
-            </p>
-
-            <div style="display: flex; gap: 1rem; justify-content: center; align-items: center; flex-wrap: wrap;">
-                {{if .IsSigned}}
-                    <a class="shadcn-btn-primary" href="{{AppSubUrl}}/dashboard">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
-                        Перейти к репозиториям
-                    </a>
-                    <a class="shadcn-btn-secondary" href="{{AppSubUrl}}/explore/repos">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-                        Обзор проектов
-                    </a>
-                {{else}}
-                    <a class="shadcn-btn-primary" href="{{AppSubUrl}}/user/login">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"></path><polyline points="10 17 15 12 10 7"></polyline><line x1="15" y1="12" x2="3" y2="12"></line></svg>
-                        Войти в систему
-                    </a>
-                    {{if .AllowRegistration}}
-                        <a class="shadcn-btn-secondary" href="{{AppSubUrl}}/user/sign_up">
-                            Создать аккаунт
-                        </a>
-                    {{end}}
-                {{end}}
-            </div>
-        </div>
-
-        <div class="shadcn-grid">
-            <div class="shadcn-card">
-                <div class="shadcn-card-icon">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
-                </div>
-                <h3 class="shadcn-card-title">Безопасность & SSO</h3>
-                <p class="shadcn-card-desc">Единый вход через Authelia OIDC и LLDAP. Безопасное управление правами доступа и ключами SSH.</p>
-            </div>
-
-            <div class="shadcn-card">
-                <div class="shadcn-card-icon">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
-                </div>
-                <h3 class="shadcn-card-title">Высокая скорость</h3>
-                <p class="shadcn-card-desc">Оптимизировано для Kubernetes-кластера с томами Longhorn RWX и кэшированием Valkey.</p>
-            </div>
-
-            <div class="shadcn-card">
-                <div class="shadcn-card-icon">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>
-                </div>
-                <h3 class="shadcn-card-title">GitOps Readiness</h3>
-                <p class="shadcn-card-desc">Автоматическая синхронизация конфигурации и манифестов через Flux CD.</p>
-            </div>
-        </div>
+        <section aria-labelledby="rg-projects-heading">
+          <h2 class="rg-section-title" id="rg-projects-heading">PROJECTS</h2>
+          <div class="rg-list" id="rg-list" aria-live="polite">
+            <p class="rg-state">loading repositories...</p>
+          </div>
+        </section>
+      </div>
     </div>
+
+    <script>
+      (function () {
+        "use strict";
+
+        const RESERVED_TOPICS = new Set(["hide", "ai-refresh"]);
+
+        function parseTagsFromSearch(search) {
+          const params = new URLSearchParams(search || "");
+          const seen = new Set();
+          const tags = [];
+          for (const raw of params.getAll("tag")) {
+            for (const part of raw.split(",")) {
+              const tag = part.trim().toLowerCase();
+              if (tag && !seen.has(tag)) {
+                seen.add(tag);
+                tags.push(tag);
+              }
+            }
+          }
+          return tags;
+        }
+
+        function filterVisibleRepos(repos) {
+          if (!Array.isArray(repos)) return [];
+          const visible = [];
+          for (const repo of repos) {
+            if (!repo || repo.private || repo.internal || repo.fork || repo.archived) {
+              continue;
+            }
+            const rawTopics = Array.isArray(repo.topics) ? repo.topics : [];
+            const seen = new Set();
+            const topics = [];
+            let hidden = false;
+            for (const item of rawTopics) {
+              if (typeof item !== "string") continue;
+              const tag = item.trim().toLowerCase();
+              if (!tag) continue;
+              if (tag === "hide") {
+                hidden = true;
+                break;
+              }
+              if (RESERVED_TOPICS.has(tag) || seen.has(tag)) continue;
+              seen.add(tag);
+              topics.push(tag);
+            }
+            if (hidden) continue;
+            visible.push(Object.assign({}, repo, { topics: topics }));
+          }
+          return visible;
+        }
+
+        function matchesSelectedTags(repo, selectedTags) {
+          if (!selectedTags || selectedTags.length === 0) return true;
+          const repoTopics = new Set(Array.isArray(repo && repo.topics) ? repo.topics : []);
+          for (const tag of selectedTags) {
+            if (!repoTopics.has(tag)) return false;
+          }
+          return true;
+        }
+
+        function isSafeUrl(url) {
+          if (typeof url !== "string") return false;
+          return /^https?:\/\//.test(url) || /^\/(?!\/)/.test(url);
+        }
+
+        function formatYearMonth(iso) {
+          if (typeof iso !== "string") return "";
+          const match = iso.match(/^(\d{4}-\d{2})/);
+          return match ? match[1] : "";
+        }
+
+        function collectTags(repos) {
+          const counts = new Map();
+          for (const repo of repos) {
+            for (const tag of repo.topics) {
+              counts.set(tag, (counts.get(tag) || 0) + 1);
+            }
+          }
+          return Array.from(counts.entries())
+            .sort(function (a, b) {
+              return b[1] - a[1] || a[0].localeCompare(b[0]);
+            })
+            .map(function (entry) {
+              return entry[0];
+            });
+        }
+
+        function syncTagsToUrl(selectedTags) {
+          const url = new URL(window.location.href);
+          const pairs = [];
+          for (const entry of url.searchParams.entries()) {
+            if (entry[0] !== "tag") {
+              pairs.push(encodeURIComponent(entry[0]) + "=" + encodeURIComponent(entry[1]));
+            }
+          }
+          if (selectedTags.length > 0) {
+            pairs.push("tag=" + selectedTags.map(encodeURIComponent).join(","));
+          }
+          const qs = pairs.length > 0 ? "?" + pairs.join("&") : "";
+          window.history.replaceState(null, "", url.pathname + qs + url.hash);
+        }
+
+        function initShowcase() {
+          const root = document.getElementById("rg-showcase");
+          const cmdTextEl = document.getElementById("rg-cmd-text");
+          const countEl = document.getElementById("rg-count");
+          const tagsEl = document.getElementById("rg-tags");
+          const listEl = document.getElementById("rg-list");
+          if (!root || !cmdTextEl || !countEl || !tagsEl || !listEl) return;
+
+          const apiBase = root.dataset.apiBase || "";
+          let allRepos = [];
+          let selectedTags = parseTagsFromSearch(window.location.search);
+
+          function toggleTag(tag) {
+            const idx = selectedTags.indexOf(tag);
+            if (idx >= 0) {
+              selectedTags = selectedTags.filter(function (t) {
+                return t !== tag;
+              });
+            } else {
+              selectedTags = selectedTags.concat([tag]);
+            }
+            syncTagsToUrl(selectedTags);
+            render();
+          }
+
+          function clearTags() {
+            selectedTags = [];
+            syncTagsToUrl(selectedTags);
+            render();
+          }
+
+          function makeClearButton() {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "rg-clear";
+            btn.textContent = "[clear]";
+            btn.addEventListener("click", clearTags);
+            return btn;
+          }
+
+          function render() {
+            const matched = allRepos.filter(function (repo) {
+              return matchesSelectedTags(repo, selectedTags);
+            });
+            const activeSet = new Set(selectedTags);
+
+            cmdTextEl.textContent =
+              selectedTags.length > 0
+                ? "ls --public --tag=" + selectedTags.join(",")
+                : "ls --public";
+            countEl.textContent = "[" + matched.length + " / " + allRepos.length + "]";
+
+            tagsEl.replaceChildren();
+            const allTags = collectTags(allRepos);
+            for (const tag of allTags) {
+              const btn = document.createElement("button");
+              btn.type = "button";
+              btn.className = "rg-tag" + (activeSet.has(tag) ? " is-active" : "");
+              btn.setAttribute("aria-pressed", activeSet.has(tag) ? "true" : "false");
+              btn.textContent = "#" + tag;
+              btn.addEventListener("click", function () {
+                toggleTag(tag);
+              });
+              tagsEl.appendChild(btn);
+            }
+            if (selectedTags.length > 0) {
+              tagsEl.appendChild(makeClearButton());
+            }
+
+            listEl.replaceChildren();
+            if (matched.length === 0) {
+              const empty = document.createElement("div");
+              empty.className = "rg-state";
+              const msg = document.createElement("span");
+              msg.textContent =
+                selectedTags.length > 0
+                  ? "no repositories match --tag=" + selectedTags.join(",")
+                  : "no public repositories found";
+              empty.appendChild(msg);
+              if (selectedTags.length > 0) {
+                empty.appendChild(makeClearButton());
+              }
+              listEl.appendChild(empty);
+              return;
+            }
+
+            for (const repo of matched) {
+              const article = document.createElement("article");
+              article.className = "rg-entry";
+
+              const head = document.createElement("div");
+              head.className = "rg-entry-head";
+
+              if (isSafeUrl(repo.html_url)) {
+                const link = document.createElement("a");
+                link.className = "rg-repo-name";
+                link.href = repo.html_url;
+                link.textContent = repo.name || repo.full_name || "unnamed";
+                head.appendChild(link);
+              } else {
+                const span = document.createElement("span");
+                span.className = "rg-repo-name";
+                span.textContent = repo.name || repo.full_name || "unnamed";
+                head.appendChild(span);
+              }
+
+              const metaParts = [];
+              if (repo.language) metaParts.push(repo.language);
+              const ym = formatYearMonth(repo.updated_at);
+              if (ym) metaParts.push(ym);
+              if (metaParts.length > 0) {
+                const meta = document.createElement("span");
+                meta.className = "rg-meta";
+                meta.textContent = metaParts.join(" · ");
+                head.appendChild(meta);
+              }
+              article.appendChild(head);
+
+              const descText =
+                typeof repo.description === "string" ? repo.description.trim() : "";
+              const desc = document.createElement("p");
+              desc.className = "rg-entry-desc" + (descText ? "" : " is-empty");
+              desc.textContent = descText || "—";
+              article.appendChild(desc);
+
+              if (repo.topics.length > 0) {
+                const row = document.createElement("div");
+                row.className = "rg-entry-tags";
+                for (const tag of repo.topics) {
+                  const btn = document.createElement("button");
+                  btn.type = "button";
+                  btn.className = "rg-inline-tag" + (activeSet.has(tag) ? " is-active" : "");
+                  btn.setAttribute("aria-pressed", activeSet.has(tag) ? "true" : "false");
+                  btn.textContent = "#" + tag;
+                  btn.addEventListener("click", function () {
+                    toggleTag(tag);
+                  });
+                  row.appendChild(btn);
+                }
+                article.appendChild(row);
+              }
+
+              listEl.appendChild(article);
+            }
+          }
+
+          fetch(apiBase + "/api/v1/repos/search?limit=100&sort=updated&order=desc", {
+            credentials: "omit",
+          })
+            .then(function (res) {
+              if (!res.ok) throw new Error("HTTP " + res.status);
+              return res.json();
+            })
+            .then(function (payload) {
+              const raw = payload && Array.isArray(payload.data) ? payload.data : [];
+              allRepos = filterVisibleRepos(raw);
+              render();
+            })
+            .catch(function (err) {
+              listEl.replaceChildren();
+              const state = document.createElement("p");
+              state.className = "rg-state";
+              state.textContent =
+                "failed to load repositories" +
+                (err && err.message ? " (" + err.message + ")" : "");
+              listEl.appendChild(state);
+            });
+        }
+
+        if (typeof document !== "undefined") {
+          initShowcase();
+        }
+      })();
+    </script>
     {{template "base/footer" .}}
