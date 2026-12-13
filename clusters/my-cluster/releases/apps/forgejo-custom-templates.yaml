@@ -11,6 +11,15 @@ data:
       :where(:root) {
         color-scheme: light dark;
       }
+      body,
+      .full.height {
+        background: light-dark(#f6f6f6, #090909) !important;
+        padding-bottom: 0 !important;
+      }
+      #navbar,
+      .page-footer {
+        display: none !important;
+      }
       .page-content.home.rg-home {
         --rg-bg: light-dark(#f6f6f6, #090909);
         --rg-surface: light-dark(#ececec, #121212);
@@ -29,7 +38,7 @@ data:
         font-family: var(--rg-font);
         font-size: 15px;
         line-height: 1.45;
-        min-height: calc(100vh - 120px);
+        min-height: 100vh;
         margin: 0;
         padding: 0;
       }
