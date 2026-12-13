@@ -558,8 +558,8 @@ data:
           const pre = document.getElementById("rg-logo");
           if (!pre) return;
 
-          const W = 68;
-          const H = 28;
+          const W = 72;
+          const H = 30;
           const RAMP = " \u00b7~+=*x%$@";
           const ASPECT = (W / H) * 0.5;
 
@@ -665,14 +665,14 @@ data:
 
           function renderFrame(t) {
             for (let py = 0; py < H; py++) {
-              const ny = (0.5 - (py + 0.5) / H) * 2.15;
+              const ny = (0.5 - (py + 0.5) / H) * 2.55;
               let keySig = "";
               const runs = [];
               let runCls = "";
               let runText = "";
 
               for (let px = 0; px < W; px++) {
-                const nx = ((px + 0.5) / W - 0.5) * 2.15 * ASPECT;
+                const nx = ((px + 0.5) / W - 0.5) * 2.55 * ASPECT;
                 const cell = sampleOwl(nx, ny, t);
                 const ch = cell[0];
                 const cls = cell[1];
