@@ -8,6 +8,7 @@ resources:
 - cnpg.yaml
 - dozzle.yaml
 - forgejo-custom-templates.yaml
+- forgejo-describer.yaml
 - forgejo-runner.yaml
 - forgejo.yaml
 - forgejo-mcp.yaml
