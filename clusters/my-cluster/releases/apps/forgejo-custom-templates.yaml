@@ -68,6 +68,37 @@ data:
       .rg-term-body {
         padding: 0.9rem;
       }
+      .rg-logo-wrap {
+        padding: 1rem 0.5rem;
+        background: light-dark(#e9e9ff, #07090b);
+        border-bottom: 1px dashed var(--rg-border);
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        overflow: hidden;
+        user-select: none;
+      }
+      .rg-logo {
+        margin: 0;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        font-family: inherit;
+        font-size: clamp(6.5px, 1.45vw, 11px);
+        line-height: 1.05;
+        letter-spacing: 0;
+        color: var(--rg-text);
+        white-space: pre;
+      }
+      .rg-k-c {
+        color: var(--rg-accent);
+      }
+      .rg-k-i {
+        color: var(--rg-active-bg);
+      }
+      .rg-k-d {
+        color: var(--rg-dim);
+      }
       .rg-cli {
         display: flex;
         justify-content: space-between;
@@ -223,6 +254,9 @@ data:
             {{else}}
               <a class="rg-link" href="{{AppSubUrl}}/user/login">sign in →</a>
             {{end}}
+          </div>
+          <div class="rg-logo-wrap" aria-hidden="true">
+            <pre class="rg-logo" id="rg-logo"></pre>
           </div>
           <div class="rg-term-body">
             <div class="rg-cli">
@@ -513,7 +547,229 @@ data:
             });
         }
 
+        function initKnotLogo() {
+          const pre = document.getElementById("rg-logo");
+          if (!pre) return;
+
+          const W = 76;
+          const H = 24;
+          const RAMP = " \u00b7~+=*x%$@";
+          const RAMP_MAX = RAMP.length - 1;
+          const U_STEPS = 260;
+          const V_STEPS = 42;
+          const TUBE_R = 0.56;
+          const CAM_Z = 6.4;
+          const SCALE_Y = 21.0;
+          const SCALE_X = SCALE_Y * 2.02;
+
+          // Precompute (2,3) trefoil torus knot surface points + normals once.
+          const pts = [];
+          function knotCenter(u) {
+            const r = Math.cos(3 * u) + 2.15;
+            return [r * Math.cos(2 * u), r * Math.sin(2 * u), -Math.sin(3 * u)];
+          }
+          for (let i = 0; i < U_STEPS; i++) {
+            const u = (i / U_STEPS) * Math.PI * 2;
+            const c = knotCenter(u);
+            const c2 = knotCenter(u + 0.002);
+            let tx = c2[0] - c[0];
+            let ty = c2[1] - c[1];
+            let tz = c2[2] - c[2];
+            const tLen = Math.hypot(tx, ty, tz) || 1;
+            tx /= tLen; ty /= tLen; tz /= tLen;
+
+            // Parallel frame normal & binormal
+            let nx0 = -c[0], ny0 = -c[1], nz0 = -c[2];
+            const dot = nx0 * tx + ny0 * ty + nz0 * tz;
+            nx0 -= dot * tx; ny0 -= dot * ty; nz0 -= dot * tz;
+            const nLen = Math.hypot(nx0, ny0, nz0) || 1;
+            nx0 /= nLen; ny0 /= nLen; nz0 /= nLen;
+
+            const bx = ty * nz0 - tz * ny0;
+            const by = tz * nx0 - tx * nz0;
+            const bz = tx * ny0 - ty * nx0;
+
+            for (let j = 0; j < V_STEPS; j++) {
+              const v = (j / V_STEPS) * Math.PI * 2;
+              const cv = Math.cos(v);
+              const sv = Math.sin(v);
+              const nx = cv * nx0 + sv * bx;
+              const ny = cv * ny0 + sv * by;
+              const nz = cv * nz0 + sv * bz;
+              pts.push(
+                c[0] + TUBE_R * nx,
+                c[1] + TUBE_R * ny,
+                c[2] + TUBE_R * nz,
+                nx,
+                ny,
+                nz
+              );
+            }
+          }
+
+          const zbuf = new Float32Array(W * H);
+          const cbuf = new Uint8Array(W * H);
+          const tbuf = new Uint8Array(W * H);
+          const TIER_CLASS = ["", "", "rg-k-c", "rg-k-i", "rg-k-d"];
+
+          let hoverX = 0;
+          let hoverY = 0;
+          const wrap = pre.parentElement;
+          if (wrap) {
+            wrap.addEventListener("pointermove", function (e) {
+              const rect = wrap.getBoundingClientRect();
+              hoverX = ((e.clientX - rect.left) / rect.width - 0.5) * 0.55;
+              hoverY = ((e.clientY - rect.top) / rect.height - 0.5) * 0.45;
+            });
+            wrap.addEventListener("pointerleave", function () {
+              hoverX = 0;
+              hoverY = 0;
+            });
+          }
+
+          function renderFrame(t) {
+            zbuf.fill(-1e9);
+            cbuf.fill(0);
+            tbuf.fill(0);
+
+            const ax = t * 0.42 + hoverY;
+            const ay = t * 0.68 + hoverX;
+            const cx = Math.cos(ax), sx = Math.sin(ax);
+            const cy = Math.cos(ay), sy = Math.sin(ay);
+
+            for (let k = 0; k < pts.length; k += 6) {
+              const x0 = pts[k], y0 = pts[k + 1], z0 = pts[k + 2];
+              const nx0 = pts[k + 3], ny0 = pts[k + 4], nz0 = pts[k + 5];
+
+              // Rotate Y then X
+              const x1 = x0 * cy + z0 * sy;
+              const z1 = -x0 * sy + z0 * cy;
+              const y2 = y0 * cx - z1 * sx;
+              const z2 = y0 * sx + z1 * cx;
+
+              const invZ = 1 / (CAM_Z - z2);
+              const px = Math.floor(W * 0.5 + x1 * invZ * SCALE_X);
+              const py = Math.floor(H * 0.5 - y2 * invZ * SCALE_Y);
+              if (px < 0 || px >= W || py < 0 || py >= H) continue;
+
+              const idx = py * W + px;
+              if (invZ <= zbuf[idx]) continue;
+              zbuf[idx] = invZ;
+
+              const nx1 = nx0 * cy + nz0 * sy;
+              const nz1 = -nx0 * sy + nz0 * cy;
+              const ny2 = ny0 * cx - nz1 * sx;
+              const nz2 = ny0 * sx + nz1 * cx;
+
+              // Key light (-0.42, 0.66, 0.62) + subtle ambient
+              const key = Math.max(0, nx1 * -0.42 + ny2 * 0.66 + nz2 * 0.62);
+              const rim = 1 - Math.min(1, Math.abs(nz2));
+              const lum = Math.min(1, 0.12 + key * 0.88 + rim * 0.22);
+              const ci = Math.max(1, Math.min(RAMP_MAX, Math.round(lum * RAMP_MAX)));
+              cbuf[idx] = ci;
+
+              // Color tiers: 1=core white, 2=ice-cyan rim, 3=indigo back-curve, 4=dim shadow
+              if (rim > 0.48 && lum > 0.22) {
+                tbuf[idx] = 2;
+              } else if (z2 < -0.15) {
+                tbuf[idx] = 3;
+              } else if (lum < 0.34) {
+                tbuf[idx] = 4;
+              } else {
+                tbuf[idx] = 1;
+              }
+            }
+
+            const frag = document.createDocumentFragment();
+            for (let y = 0; y < H; y++) {
+              let runTier = -1;
+              let runText = "";
+              const row = y * W;
+              for (let x = 0; x < W; x++) {
+                const idx = row + x;
+                const ch = RAMP[cbuf[idx]];
+                const tier = cbuf[idx] === 0 ? 0 : tbuf[idx];
+                if (tier === runTier) {
+                  runText += ch;
+                } else {
+                  if (runText) {
+                    if (runTier <= 1) {
+                      frag.appendChild(document.createTextNode(runText));
+                    } else {
+                      const sp = document.createElement("span");
+                      sp.className = TIER_CLASS[runTier];
+                      sp.textContent = runText;
+                      frag.appendChild(sp);
+                    }
+                  }
+                  runTier = tier;
+                  runText = ch;
+                }
+              }
+              if (runText) {
+                if (runTier <= 1) {
+                  frag.appendChild(document.createTextNode(runText));
+                } else {
+                  const sp = document.createElement("span");
+                  sp.className = TIER_CLASS[runTier];
+                  sp.textContent = runText;
+                  frag.appendChild(sp);
+                }
+              }
+              if (y < H - 1) {
+                frag.appendChild(document.createTextNode("\n"));
+              }
+            }
+            pre.replaceChildren(frag);
+          }
+
+          const reduced =
+            typeof window !== "undefined" &&
+            window.matchMedia &&
+            window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+          if (reduced) {
+            renderFrame(1.1);
+            return;
+          }
+
+          let inView = true;
+          let rafId = 0;
+          let lastMs = 0;
+          let startMs = 0;
+
+          if (typeof IntersectionObserver !== "undefined") {
+            const obs = new IntersectionObserver(function (entries) {
+              inView = entries.some(function (e) { return e.isIntersecting; });
+              if (inView && !document.hidden && !rafId) {
+                rafId = requestAnimationFrame(tick);
+              }
+            });
+            obs.observe(pre);
+          }
+
+          function tick(now) {
+            rafId = 0;
+            if (document.hidden || !inView) return;
+            if (!startMs) startMs = now;
+            if (now - lastMs >= 42) {
+              lastMs = now;
+              renderFrame((now - startMs) * 0.001);
+            }
+            rafId = requestAnimationFrame(tick);
+          }
+
+          document.addEventListener("visibilitychange", function () {
+            if (!document.hidden && inView && !rafId) {
+              rafId = requestAnimationFrame(tick);
+            }
+          });
+
+          renderFrame(0.6);
+          rafId = requestAnimationFrame(tick);
+        }
+
         if (typeof document !== "undefined") {
+          initKnotLogo();
           initShowcase();
         }
       })();
