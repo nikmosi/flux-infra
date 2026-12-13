@@ -41,4 +41,4 @@ spec:
     env:
       forgejoUrl: "http://forgejo-http.developer-tools.svc.cluster.local:3000"
       forgejoOwner: "nikmosi"
-      dryRun: true
+      dryRun: false
