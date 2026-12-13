@@ -18,3 +18,4 @@ devenv.local.yaml
 *.7z
 mods/
 .superpowers/
+.worktrees/
