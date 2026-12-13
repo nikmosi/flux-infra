@@ -80,8 +80,8 @@ data:
         padding: 0.9rem;
       }
       .rg-logo-wrap {
-        min-height: clamp(320px, 48vh, 560px);
-        padding: 1.5rem 0.75rem;
+        height: clamp(320px, 48vh, 560px);
+        padding: 0;
         background: var(--rg-screen);
         border-bottom: 1px dashed var(--rg-border);
         display: flex;
@@ -89,6 +89,7 @@ data:
         align-items: center;
         overflow: hidden;
         user-select: none;
+        container-type: size;
       }
       .rg-logo {
         margin: 0;
@@ -96,7 +97,7 @@ data:
         border: 0;
         background: transparent;
         font-family: inherit;
-        font-size: clamp(7px, 1.4vw, 13.5px);
+        font-size: min(calc(100cqw / 27.5), calc(100cqh / 31.8));
         line-height: 1.05;
         letter-spacing: 0;
         color: var(--rg-text);
@@ -567,10 +568,12 @@ data:
           const pre = document.getElementById("rg-logo");
           if (!pre) return;
 
-          const W = 72;
+          const W = 44;
           const H = 30;
+          const Y_SPAN = 2.47;
+          const X_SPAN = 1.82;
+          const Y_CENTER = 0.01;
           const RAMP = " \u00b7~+=*x%$@";
-          const ASPECT = (W / H) * 0.5;
 
           function sdCircle(px, py, cx, cy, r) {
             return Math.hypot(px - cx, py - cy) - r;
@@ -674,14 +677,14 @@ data:
 
           function renderFrame(t) {
             for (let py = 0; py < H; py++) {
-              const ny = (0.5 - (py + 0.5) / H) * 2.55;
+              const ny = Y_CENTER + (0.5 - (py + 0.5) / H) * Y_SPAN;
               let keySig = "";
               const runs = [];
               let runCls = "";
               let runText = "";
 
               for (let px = 0; px < W; px++) {
-                const nx = ((px + 0.5) / W - 0.5) * 2.55 * ASPECT;
+                const nx = ((px + 0.5) / W - 0.5) * X_SPAN;
                 const cell = sampleOwl(nx, ny, t);
                 const ch = cell[0];
                 const cls = cell[1];
