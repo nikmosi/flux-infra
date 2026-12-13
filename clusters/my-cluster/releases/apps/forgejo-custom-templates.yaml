@@ -298,6 +298,7 @@ data:
         "use strict";
 
         const RESERVED_TOPICS = new Set(["hide", "ai-refresh"]);
+        const HIDDEN_TAG_PREFIX = "cv-";
 
         function parseTagsFromSearch(search) {
           const params = new URLSearchParams(search || "");
@@ -325,6 +326,7 @@ data:
             const rawTopics = Array.isArray(repo.topics) ? repo.topics : [];
             const seen = new Set();
             const topics = [];
+            const filterTopics = [];
             let hidden = false;
             for (const item of rawTopics) {
               if (typeof item !== "string") continue;
@@ -336,17 +338,25 @@ data:
               }
               if (RESERVED_TOPICS.has(tag) || seen.has(tag)) continue;
               seen.add(tag);
-              topics.push(tag);
+              filterTopics.push(tag);
+              if (!tag.startsWith(HIDDEN_TAG_PREFIX)) {
+                topics.push(tag);
+              }
             }
             if (hidden) continue;
-            visible.push(Object.assign({}, repo, { topics: topics }));
+            visible.push(Object.assign({}, repo, { topics: topics, filterTopics: filterTopics }));
           }
           return visible;
         }
 
         function matchesSelectedTags(repo, selectedTags) {
           if (!selectedTags || selectedTags.length === 0) return true;
-          const repoTopics = new Set(Array.isArray(repo && repo.topics) ? repo.topics : []);
+          const source = Array.isArray(repo && repo.filterTopics)
+            ? repo.filterTopics
+            : Array.isArray(repo && repo.topics)
+              ? repo.topics
+              : [];
+          const repoTopics = new Set(source);
           for (const tag of selectedTags) {
             if (!repoTopics.has(tag)) return false;
           }
