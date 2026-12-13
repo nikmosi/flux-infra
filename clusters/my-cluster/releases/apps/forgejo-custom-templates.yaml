@@ -32,9 +32,9 @@ data:
         padding: 0;
       }
       .rg-col {
-        max-width: 820px;
+        max-width: 920px;
         margin: 0 auto;
-        padding: 2.5rem 1.25rem 4rem;
+        padding: 2rem 1.25rem 4rem;
       }
       .rg-term {
         background: var(--rg-surface);
@@ -69,7 +69,8 @@ data:
         padding: 0.9rem;
       }
       .rg-logo-wrap {
-        padding: 1rem 0.5rem;
+        min-height: clamp(320px, 48vh, 560px);
+        padding: 1.5rem 0.75rem;
         background: light-dark(#e9e9ff, #07090b);
         border-bottom: 1px dashed var(--rg-border);
         display: flex;
@@ -84,7 +85,7 @@ data:
         border: 0;
         background: transparent;
         font-family: inherit;
-        font-size: clamp(6.5px, 1.45vw, 11px);
+        font-size: clamp(6.5px, 1.35vw, 13px);
         line-height: 1.05;
         letter-spacing: 0;
         color: var(--rg-text);
@@ -551,15 +552,15 @@ data:
           const pre = document.getElementById("rg-logo");
           if (!pre) return;
 
-          const W = 76;
-          const H = 24;
+          const W = 86;
+          const H = 30;
           const RAMP = " \u00b7~+=*x%$@";
           const RAMP_MAX = RAMP.length - 1;
-          const U_STEPS = 260;
-          const V_STEPS = 42;
+          const U_STEPS = 300;
+          const V_STEPS = 48;
           const TUBE_R = 0.56;
           const CAM_Z = 6.4;
-          const SCALE_Y = 21.0;
+          const SCALE_Y = 26.5;
           const SCALE_X = SCALE_Y * 2.02;
 
           // Precompute (2,3) trefoil torus knot surface points + normals once.
@@ -632,8 +633,8 @@ data:
             cbuf.fill(0);
             tbuf.fill(0);
 
-            const ax = t * 0.42 + hoverY;
-            const ay = t * 0.68 + hoverX;
+            const ax = t * 0.14 + hoverY;
+            const ay = t * 0.22 + hoverX;
             const cx = Math.cos(ax), sx = Math.sin(ax);
             const cy = Math.cos(ay), sy = Math.sin(ay);
 
