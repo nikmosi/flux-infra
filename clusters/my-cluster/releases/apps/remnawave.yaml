@@ -1,0 +1,201 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: remnawave-valkey
+  namespace: networking
+  labels:
+    app.kubernetes.io/name: remnawave-valkey
+    app.kubernetes.io/part-of: remnawave
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: remnawave-valkey
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: remnawave-valkey
+        app.kubernetes.io/part-of: remnawave
+    spec:
+      containers:
+        - name: valkey
+          image: valkey/valkey:8-alpine
+          args:
+            - "--save"
+            - ""
+            - "--appendonly"
+            - "no"
+          ports:
+            - name: redis
+              containerPort: 6379
+          readinessProbe:
+            exec:
+              command: ["valkey-cli", "ping"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["valkey-cli", "ping"]
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: remnawave-valkey
+  namespace: networking
+  labels:
+    app.kubernetes.io/name: remnawave-valkey
+    app.kubernetes.io/part-of: remnawave
+spec:
+  selector:
+    app.kubernetes.io/name: remnawave-valkey
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: remnawave
+  namespace: networking
+  labels:
+    app.kubernetes.io/name: remnawave
+    app.kubernetes.io/part-of: remnawave
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: remnawave
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: remnawave
+        app.kubernetes.io/part-of: remnawave
+    spec:
+      containers:
+        - name: remnawave
+          image: remnawave/backend:3.4.11
+          ports:
+            - name: http
+              containerPort: 3000
+            - name: metrics
+              containerPort: 3001
+          env:
+            - name: APP_PORT
+              value: "3000"
+            - name: METRICS_PORT
+              value: "3001"
+            - name: API_INSTANCES
+              value: "1"
+            - name: REDIS_HOST
+              value: "remnawave-valkey"
+            - name: REDIS_PORT
+              value: "6379"
+            - name: PANEL_DOMAIN
+              value: "japan.xinfra.ru"
+            - name: FRONT_END_DOMAIN
+              value: "japan.xinfra.ru"
+            - name: SUB_PUBLIC_DOMAIN
+              value: "ttv.xinfra.ru"
+          envFrom:
+            - secretRef:
+                name: remnawave
+          readinessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 50m
+              memory: 256Mi
+            limits:
+              cpu: 1000m
+              memory: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: remnawave
+  namespace: networking
+  labels:
+    app.kubernetes.io/name: remnawave
+    app.kubernetes.io/part-of: remnawave
+spec:
+  selector:
+    app.kubernetes.io/name: remnawave
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+    - name: metrics
+      port: 3001
+      targetPort: metrics
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: remnawave-panel
+  namespace: networking
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: security-forwardauth-authelia@kubernetescrd
+spec:
+  ingressClassName: traefik
+  tls:
+    - secretName: wildcard-xinfra-ru-tls
+      hosts:
+        - japan.xinfra.ru
+  rules:
+    - host: japan.xinfra.ru
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: remnawave
+                port:
+                  name: http
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: remnawave
+  namespace: networking
+  labels:
+    app.kubernetes.io/name: remnawave
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: remnawave
+  namespaceSelector:
+    matchNames:
+      - networking
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+      basicAuth:
+        username:
+          name: remnawave
+          key: METRICS_USER
+        password:
+          name: remnawave
+          key: METRICS_PASS

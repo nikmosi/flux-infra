@@ -36,6 +36,7 @@ resources:
 - qingping-alerts.yaml
 - prometheus-remote-write-auth.yaml
 - pvcs.yaml
+- remnawave.yaml
 - renovate.yaml
 - supersync.yaml
 - twitch-bot.yaml
