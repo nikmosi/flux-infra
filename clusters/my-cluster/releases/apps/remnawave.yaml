@@ -222,3 +222,93 @@ spec:
         password:
           name: remnawave
           key: METRICS_PASS
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: remnawave-subscription-page
+  namespace: networking
+  labels:
+    app.kubernetes.io/name: remnawave-subscription-page
+    app.kubernetes.io/part-of: remnawave
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: remnawave-subscription-page
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: remnawave-subscription-page
+        app.kubernetes.io/part-of: remnawave
+    spec:
+      containers:
+        - name: subscription-page
+          image: remnawave/subscription-page:8.0.1
+          ports:
+            - name: http
+              containerPort: 3010
+          env:
+            - name: APP_PORT
+              value: "3010"
+            - name: REMNAWAVE_PANEL_URL
+              value: "http://remnawave.networking.svc.cluster.local:3000"
+          envFrom:
+            - secretRef:
+                name: remnawave-sub-page
+          readinessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              cpu: 300m
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: remnawave-subscription-page
+  namespace: networking
+  labels:
+    app.kubernetes.io/name: remnawave-subscription-page
+    app.kubernetes.io/part-of: remnawave
+spec:
+  selector:
+    app.kubernetes.io/name: remnawave-subscription-page
+  ports:
+    - name: http
+      port: 3010
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: remnawave-sub-page
+  namespace: networking
+spec:
+  ingressClassName: traefik
+  tls:
+    - secretName: wildcard-xinfra-ru-tls
+      hosts:
+        - ttv.xinfra.ru
+  rules:
+    - host: ttv.xinfra.ru
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: remnawave-subscription-page
+                port:
+                  name: http
