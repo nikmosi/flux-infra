@@ -95,6 +95,19 @@ spec:
   login: true
   passwordSecret:
     name: supersync-db-user
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: DatabaseRole
+metadata:
+  name: lab-postgres-role-remnawave
+  namespace: database
+spec:
+  cluster:
+    name: lab-postgres
+  name: remnawave
+  login: true
+  passwordSecret:
+    name: remnawave-db-user
 
 
 ---
@@ -166,3 +179,14 @@ spec:
     name: lab-postgres
   name: supersync
   owner: supersync
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: lab-postgres-db-remnawave
+  namespace: database
+spec:
+  cluster:
+    name: lab-postgres
+  name: remnawave
+  owner: remnawave
