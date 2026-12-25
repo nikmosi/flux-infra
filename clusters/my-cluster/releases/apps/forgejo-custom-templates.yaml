@@ -9,11 +9,11 @@ data:
     {{template "base/head" .}}
     <style>
       :where(:root) {
-        color-scheme: light dark;
+        color-scheme: dark;
       }
       body,
       .full.height {
-        background: light-dark(#f6f6f6, #090909) !important;
+        background: #090909 !important;
         padding-bottom: 0 !important;
       }
       #navbar,
@@ -21,17 +21,18 @@ data:
         display: none !important;
       }
       .page-content.home.rg-home {
-        --rg-bg: light-dark(#f6f6f6, #090909);
-        --rg-surface: light-dark(#ececec, #121212);
-        --rg-screen: light-dark(#e4e4e4, #050505);
-        --rg-text: light-dark(#111111, #fafafa);
-        --rg-text-sec: light-dark(#3f3f3f, #b5b5b5);
-        --rg-dim: light-dark(#666666, #6e6e6e);
-        --rg-aura: light-dark(#777777, #888888);
-        --rg-accent: light-dark(#cc2222, #ff4d4d);
-        --rg-active-bg: light-dark(#cc2222, #ff4d4d);
-        --rg-active-fg: light-dark(#ffffff, #090909);
-        --rg-border: light-dark(#cccccc, #262626);
+        color-scheme: dark;
+        --rg-bg: #090909;
+        --rg-surface: #121212;
+        --rg-screen: #050505;
+        --rg-text: #fafafa;
+        --rg-text-sec: #b5b5b5;
+        --rg-dim: #6e6e6e;
+        --rg-aura: #888888;
+        --rg-accent: #ff4d4d;
+        --rg-active-bg: #ff4d4d;
+        --rg-active-fg: #090909;
+        --rg-border: #262626;
         --rg-font: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         background: var(--rg-bg);
         color: var(--rg-text);
@@ -67,11 +68,14 @@ data:
       .rg-term-title {
         color: var(--rg-dim);
       }
+      .rg-home a.rg-link,
       .rg-link {
         color: var(--rg-accent);
         text-decoration: underline dashed;
         text-underline-offset: 4px;
       }
+      .rg-home a.rg-link:hover,
+      .rg-home a.rg-link:focus-visible,
       .rg-link:hover,
       .rg-link:focus-visible {
         color: var(--rg-text);
@@ -208,12 +212,14 @@ data:
         gap: 1rem;
         flex-wrap: wrap;
       }
+      .rg-home a.rg-repo-name,
       .rg-repo-name {
         font-weight: 700;
         color: var(--rg-text);
         text-decoration: underline dashed;
         text-underline-offset: 4px;
       }
+      .rg-home a.rg-repo-name:hover,
       .rg-repo-name:hover {
         color: var(--rg-accent);
       }
