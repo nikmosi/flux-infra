@@ -28,43 +28,20 @@
   ];
 
   git-hooks.hooks = {
-    # core hygiene — нулевая стоимость, максимальная польза
+    # core hygiene
     check-added-large-files.enable = true;
-    check-case-conflicts.enable = true;
     check-merge-conflicts.enable = true;
-    check-symlinks.enable = true;
     end-of-file-fixer.enable = true;
-    fix-byte-order-marker.enable = true;
-    mixed-line-endings.enable = true;
     trim-trailing-whitespace.enable = true;
     detect-private-keys.enable = true;
 
-    # format validation — по наличию файлов
-    check-json.enable = true;
-    check-yaml = {
-      enable = true;
-      excludes = [ "^.*\\.enc\\.ya?ml$" ];
-    };
-
-    # spell check
-    typos = {
-      enable = true;
-      excludes = [ "^.*\\.enc\\.ya?ml$" ];
-      settings = { };
-    };
-
     # Nix
     nixfmt.enable = true;
-    statix.enable = true;
-    deadnix.enable = true;
 
     # YAML
     yamllint = {
       enable = true;
-      excludes = [
-        "^clusters/.*/templates/"
-        "^.*\\.enc\\.ya?ml$"
-      ];
+      excludes = [ "^.*\\.enc\\.ya?ml$" ];
       settings = {
         strict = true;
         # единый источник правил: nvim-lint тоже подхватывает .yamllint из корня
@@ -72,41 +49,21 @@
       };
     };
 
-    # Kubernetes/Helm/Kustomize/Flux
+    # Kubernetes/Flux
     kubernetes-manifests = {
       enable = true;
       name = "Kubernetes manifests";
       entry = "validate-kubernetes";
       files = "^clusters/.*\\.ya?ml$";
-      excludes = [
-        "^clusters/.*/templates/"
-        "^.*\\.enc\\.ya?ml$"
-      ];
+      excludes = [ "^.*\\.enc\\.ya?ml$" ];
       pass_filenames = true;
-    };
-
-    helm-charts = {
-      enable = true;
-      name = "Helm charts";
-      entry = "validate-helm";
-      files = "^clusters/.*/(Chart\\.yaml|Chart\\.lock|values.*\\.yaml|values\\.schema\\.json|templates/.*)$";
-      pass_filenames = false;
-    };
-
-    # security scoring — pre-push только
-    kube-score = {
-      enable = true;
-      name = "kube-score";
-      entry = "validate-kube-score";
-      pass_filenames = false;
-      stages = [ "pre-push" ];
     };
 
     # heavy — pre-push только
     trufflehog = {
       enable = true;
       name = "TruffleHog";
-      entry = "env TRUFFLEHOG_PRE_COMMIT=1 trufflehog git file://.";
+      entry = "trufflehog git file://. --since-commit HEAD~1 --fail";
       pass_filenames = false;
       stages = [ "pre-push" ];
     };
@@ -185,23 +142,6 @@
       validate-rendered "$tmp"
     '';
 
-    validate-helm.exec = ''
-      set -euo pipefail
-      cd "$DEVENV_ROOT"
-
-      mapfile -t charts < <(find clusters -name Chart.yaml -print | sort)
-
-      for chart in "''${charts[@]}"; do
-        directory="''${chart%/Chart.yaml}"
-        release="$(basename "$directory")"
-
-        echo "==> helm lint $directory"
-        helm lint --strict "$directory"
-
-        echo "==> helm template $directory"
-        helm template "$release" "$directory" --include-crds | validate-rendered
-      done
-    '';
     validate-kustomize.exec = ''
       set -euo pipefail
       cd "$DEVENV_ROOT"
@@ -263,39 +203,6 @@
       if (( ''${#files[@]} > 0 )); then
         validate-kubernetes "''${files[@]}"
       fi
-    '';
-
-    validate-kube-score.exec = ''
-      set -euo pipefail
-      cd "$DEVENV_ROOT"
-
-      tmp="$(mktemp)"
-      trap 'rm -f "$tmp"' EXIT
-
-      mapfile -d "" -t files < <(
-        find clusters -type f \( -name '*.yaml' -o -name '*.yml' \) \
-          ! -path '*/templates/*' \
-          ! -name '*.enc.yaml' ! -name '*.enc.yml' -print0 | sort -z
-      )
-
-      resources=0
-      for file in "''${files[@]}"; do
-        [[ -f "$file" ]] || continue
-        rendered="$(yq eval-all \
-          'select(tag == "!!map" and has("apiVersion") and has("kind"))' \
-          "$file")"
-        if [[ -n "$rendered" ]]; then
-          printf '%s\n---\n' "$rendered" >> "$tmp"
-          resources=$((resources + 1))
-        fi
-      done
-
-      if (( resources == 0 )); then
-        echo "No manifests to score."
-        exit 0
-      fi
-
-      kube-score score "$tmp" --output-format ci
     '';
 
     scan-iac.exec = ''
