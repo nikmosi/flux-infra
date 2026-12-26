@@ -107,6 +107,141 @@ spec:
           emptyDir: {}
 ---
 apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: upsnap-proxy-nginx
+  namespace: apps-upsnap
+  labels:
+    app.kubernetes.io/name: upsnap-proxy
+  annotations:
+    kustomize.toolkit.fluxcd.io/substitute: disabled
+data:
+  default.conf.template: |
+    server {
+      listen 8080;
+      server_name _;
+      server_tokens off;
+
+      location / {
+        proxy_pass http://${NODE_IP}:8090;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: upsnap-proxy
+  namespace: apps-upsnap
+  labels:
+    app.kubernetes.io/name: upsnap-proxy
+  annotations:
+    kube-score/ignore: "pod-networkpolicy,container-ephemeral-storage-request-and-limit,container-image-pull-policy,pod-probes-identical,container-security-context-user-group-id"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: upsnap-proxy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: upsnap-proxy
+      annotations:
+        kube-score/ignore: "pod-networkpolicy,container-ephemeral-storage-request-and-limit,container-image-pull-policy,pod-probes-identical,container-security-context-user-group-id"
+    spec:
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: upsnap
+              topologyKey: kubernetes.io/hostname
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: nginx
+          image: nginxinc/nginx-unprivileged:1.27-alpine
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 101
+            runAsGroup: 101
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          env:
+            - name: NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            - name: NGINX_ENVSUBST_FILTER
+              value: NODE_IP
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 15
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 8080
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 5m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          volumeMounts:
+            - name: nginx-template
+              mountPath: /etc/nginx/templates
+              readOnly: true
+            - name: nginx-confd
+              mountPath: /etc/nginx/conf.d
+            - name: tmp
+              mountPath: /tmp
+            - name: nginx-cache
+              mountPath: /var/cache/nginx
+            - name: nginx-run
+              mountPath: /var/run
+      volumes:
+        - name: nginx-template
+          configMap:
+            name: upsnap-proxy-nginx
+        - name: nginx-confd
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        - name: nginx-cache
+          emptyDir: {}
+        - name: nginx-run
+          emptyDir: {}
+---
+apiVersion: v1
 kind: Service
 metadata:
   name: upsnap
@@ -116,11 +251,11 @@ metadata:
 spec:
   type: ClusterIP
   selector:
-    app.kubernetes.io/name: upsnap
+    app.kubernetes.io/name: upsnap-proxy
   ports:
     - name: http
       port: 80
-      targetPort: 8090
+      targetPort: 8080
       protocol: TCP
 ---
 apiVersion: traefik.io/v1alpha1
