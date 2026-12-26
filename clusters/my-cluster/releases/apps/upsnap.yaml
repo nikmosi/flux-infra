@@ -3,7 +3,7 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: upsnap-data
-  namespace: apps
+  namespace: apps-upsnap
   labels:
     app.kubernetes.io/name: upsnap
 spec:
@@ -18,7 +18,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: upsnap
-  namespace: apps
+  namespace: apps-upsnap
   labels:
     app.kubernetes.io/name: upsnap
   annotations:
@@ -110,7 +110,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: upsnap
-  namespace: apps
+  namespace: apps-upsnap
   labels:
     app.kubernetes.io/name: upsnap
 spec:
@@ -127,7 +127,7 @@ apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
   name: upsnap
-  namespace: apps
+  namespace: apps-upsnap
   labels:
     app.kubernetes.io/name: upsnap
 spec:

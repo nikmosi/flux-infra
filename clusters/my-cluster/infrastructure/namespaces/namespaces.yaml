@@ -61,3 +61,10 @@ metadata:
   name: apps
   labels:
     pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: apps-upsnap
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
