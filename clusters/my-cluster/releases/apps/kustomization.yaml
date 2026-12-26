@@ -42,6 +42,7 @@ resources:
 - twitch-bot.yaml
 - immich.yaml
 - immich-postgres.yaml
+- upsnap.yaml
 - vaultwarden.yaml
 - private-workload.yaml
 - private-workload-dashboard.yaml
