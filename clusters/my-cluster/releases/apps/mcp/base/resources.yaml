@@ -1,21 +1,22 @@
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: homebox-mcp
+  name: mcp
   namespace: apps
   labels:
-    app.kubernetes.io/name: homebox-mcp
+    app.kubernetes.io/name: mcp
   annotations:
     kube-score/ignore: "pod-networkpolicy,container-ephemeral-storage-request-and-limit,container-image-pull-policy,pod-probes-identical"
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app.kubernetes.io/name: homebox-mcp
+      app.kubernetes.io/name: mcp
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: homebox-mcp
+        app.kubernetes.io/name: mcp
       annotations:
         kube-score/ignore: "pod-networkpolicy,container-ephemeral-storage-request-and-limit,container-image-pull-policy,pod-probes-identical"
     spec:
@@ -29,8 +30,8 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - name: homebox-mcp
-          image: zot.xinfra.ru/homebox-mcp:v0.1.2 # {"$imagepolicy": "flux-system:homebox-mcp"}
+        - name: mcp
+          image: zot.xinfra.ru/mcp:latest
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
@@ -49,20 +50,6 @@ spec:
               value: "0.0.0.0"
             - name: AUTHELIA_URL
               value: "https://auth.xinfra.ru"
-            - name: RESOURCE_URL
-              value: "https://mcp-homebox.xinfra.ru/mcp"
-            - name: TARGET_URL
-              value: "http://homebox.apps.svc.cluster.local:7745"
-            - name: TARGET_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: homebox-mcp-secrets
-                  key: TARGET_TOKEN
-            - name: STATIC_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: homebox-mcp-secrets
-                  key: STATIC_API_KEY
           livenessProbe:
             httpGet:
               path: /healthz
@@ -86,10 +73,10 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: homebox-mcp
+  name: mcp
   namespace: apps
   labels:
-    app.kubernetes.io/name: homebox-mcp
+    app.kubernetes.io/name: mcp
 spec:
   type: ClusterIP
   ports:
@@ -98,23 +85,23 @@ spec:
       name: http
       protocol: TCP
   selector:
-    app.kubernetes.io/name: homebox-mcp
+    app.kubernetes.io/name: mcp
 ---
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
-  name: homebox-mcp
+  name: mcp
   namespace: apps
   labels:
-    app.kubernetes.io/name: homebox-mcp
+    app.kubernetes.io/name: mcp
 spec:
   entryPoints:
     - websecure
   routes:
-    - match: Host(`mcp-homebox.xinfra.ru`)
+    - match: Host(`mcp.xinfra.ru`)
       kind: Rule
       services:
-        - name: homebox-mcp
+        - name: mcp
           port: 8000
   tls:
     secretName: wildcard-xinfra-ru-tls

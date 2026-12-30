@@ -1,0 +1,57 @@
+---
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../base
+namePrefix: grep-
+labels:
+  - pairs:
+      app.kubernetes.io/name: grep-mcp
+    includeSelectors: true
+patches:
+  - target:
+      kind: Deployment
+      name: mcp
+    patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: mcp
+      spec:
+        template:
+          spec:
+            containers:
+              - name: mcp
+                image: zot.xinfra.ru/grep-mcp:v0.1.1 # {"$imagepolicy": "flux-system:grep-mcp"}
+                env:
+                  - name: RESOURCE_URL
+                    value: "https://mcp-grep.xinfra.ru/mcp"
+                  - name: UPSTREAM_URL
+                    value: "https://mcp.grep.app"
+                  - name: STATIC_API_KEY
+                    valueFrom:
+                      secretKeyRef:
+                        name: grep-mcp-secrets
+                        key: STATIC_API_KEY
+  - target:
+      kind: Deployment
+      name: mcp
+    patch: |
+      - op: replace
+        path: /spec/template/spec/containers/0/name
+        value: grep-mcp
+  - target:
+      kind: IngressRoute
+      name: mcp
+    patch: |
+      apiVersion: traefik.io/v1alpha1
+      kind: IngressRoute
+      metadata:
+        name: mcp
+      spec:
+        routes:
+          - match: Host(`mcp-grep.xinfra.ru`)
+            kind: Rule
+            services:
+              - name: grep-mcp
+                port: 8000

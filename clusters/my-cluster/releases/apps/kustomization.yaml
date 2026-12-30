@@ -10,13 +10,13 @@ resources:
 - forgejo-describer.yaml
 - forgejo-runner.yaml
 - forgejo.yaml
-- forgejo-mcp.yaml
+- mcp/forgejo-mcp
 - forgesync.yaml
 - gloria.yaml
 - goldilocks.yaml
-- grep-mcp.yaml
+- mcp/grep-mcp
 - homebox.yaml
-- homebox-mcp.yaml
+- mcp/homebox-mcp
 - kube-prometheus-stack.yaml
 - lldap.yaml
 - locust.yaml
