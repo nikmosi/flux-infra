@@ -133,6 +133,7 @@
         mapfile -d "" -t files < <(
           find clusters -type f \( -name '*.yaml' -o -name '*.yml' \) \
             ! -path '*/templates/*' \
+            ! -path '*/patches/*' \
             ! -name '*.enc.yaml' ! -name '*.enc.yml' -print0 | sort -z
         )
       fi
@@ -140,7 +141,7 @@
       resources=0
       for file in "''${files[@]}"; do
         [[ -f "$file" ]] || continue
-        [[ "$file" == */templates/* ]] && continue
+        [[ "$file" == */templates/* || "$file" == */patches/* ]] && continue
 
         rendered="$(yq eval-all \
           'select(tag == "!!map" and has("apiVersion") and has("kind"))' \

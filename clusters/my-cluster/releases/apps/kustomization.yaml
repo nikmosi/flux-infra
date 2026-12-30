@@ -60,3 +60,8 @@ configMapGenerator:
     disableNameSuffixHash: true
     annotations:
       kustomize.toolkit.fluxcd.io/substitute: disabled
+patches:
+- path: patches/helmrelease-defaults.yaml
+  target:
+    group: helm.toolkit.fluxcd.io
+    kind: HelmRelease

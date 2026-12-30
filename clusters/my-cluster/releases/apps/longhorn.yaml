@@ -17,16 +17,6 @@ spec:
 
 
   interval: 1m0s
-  driftDetection:
-    mode: enabled
-    ignore:
-      - paths:
-          - "/status"
-          - "/metadata/generation"
-          - "/metadata/managedFields"
-          - "/metadata/annotations"
-        target:
-          kind: ".*"
   install:
     timeout: 20m0s
   upgrade:
