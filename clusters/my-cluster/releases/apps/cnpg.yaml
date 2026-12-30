@@ -69,7 +69,7 @@ spec:
   postgresql:
     parameters:
       shared_buffers: "256MB"
-      max_connections: "100"
+      max_connections: "200"
 
   monitoring:
     enablePodMonitor: true

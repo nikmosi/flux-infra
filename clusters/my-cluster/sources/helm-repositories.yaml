@@ -167,3 +167,13 @@ spec:
   type: oci
   interval: 1h
   url: oci://ghcr.io/immich-app/immich-charts
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: makeplane
+  namespace: flux-system
+spec:
+  interval: 1h
+  timeout: 5m0s
+  url: https://helm.plane.so

@@ -1,0 +1,80 @@
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: plane
+  namespace: apps-plane
+spec:
+  interval: 10m
+  driftDetection:
+    mode: enabled
+    ignore:
+      - paths:
+          - "/status"
+          - "/metadata/generation"
+          - "/metadata/managedFields"
+          - "/metadata/annotations"
+        target:
+          kind: ".*"
+  install:
+    remediation:
+      retries: 3
+  upgrade:
+    remediation:
+      retries: 3
+  chart:
+    spec:
+      chart: plane-ce
+      version: "1.9.4"
+      sourceRef:
+        kind: HelmRepository
+        name: makeplane
+        namespace: flux-system
+  values:
+    planeVersion: v1.5.1
+
+    ingress:
+      enabled: true
+      appHost: "plane.${CLUSTER_DOMAIN}"
+      ingressClass: "traefik"
+      traefik:
+        maxRequestBodyBytes: 20971520
+
+    ssl:
+      tls_secret_name: "wildcard-xinfra-ru-tls"
+      createIssuer: false
+      generateCerts: false
+
+    postgres:
+      local_setup: false
+
+    minio:
+      local_setup: false
+
+    redis:
+      local_setup: true
+      storageClass: "longhorn-low"
+      volumeSize: 1Gi
+
+    rabbitmq:
+      local_setup: true
+      storageClass: "longhorn-low"
+      volumeSize: 1Gi
+
+    external_secrets:
+      app_keys_existingSecret: "plane-app-keys"
+      app_env_existingSecret: "plane-app-env"
+      rabbitmq_existingSecret: "plane-rabbitmq"
+      storage:
+        secretName: "plane-s3"
+        accessKeyIdKey: "AWS_ACCESS_KEY_ID"
+        secretAccessKeyKey: "AWS_SECRET_ACCESS_KEY"
+
+    env:
+      requireExplicitSecrets: true
+      docstore_bucket: "plane-uploads"
+      doc_upload_size_limit: "20971520"
+      aws_region: "ru-1"
+      aws_s3_endpoint_url: "https://s3.twcstorage.ru"
+      api_key_rate_limit: "300/minute"
+      enable_drf_spectacular: true

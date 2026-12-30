@@ -108,6 +108,19 @@ spec:
   login: true
   passwordSecret:
     name: private-workload-db-user
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: DatabaseRole
+metadata:
+  name: lab-postgres-role-plane
+  namespace: database
+spec:
+  cluster:
+    name: lab-postgres
+  name: plane
+  login: true
+  passwordSecret:
+    name: plane-db-user
 
 
 ---
@@ -190,3 +203,14 @@ spec:
     name: lab-postgres
   name: private-workload
   owner: private-workload
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: lab-postgres-db-plane
+  namespace: database
+spec:
+  cluster:
+    name: lab-postgres
+  name: plane
+  owner: plane
