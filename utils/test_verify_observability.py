@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Tests for the unified observability verification module."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from verify_observability import verify_observability
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _write_yaml(path: Path, doc: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+
+
+def _valid_dashboard_cm(
+    name: str = "sample-dashboard",
+    *,
+    substitute_disabled: bool = True,
+    panels: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    dashboard = {
+        "title": "Sample Dashboard",
+        "panels": panels
+        if panels is not None
+        else [
+            {"id": 1, "type": "stat", "title": "A", "gridPos": {"x": 0, "y": 0, "w": 12, "h": 4}},
+            {"id": 2, "type": "stat", "title": "B", "gridPos": {"x": 12, "y": 0, "w": 12, "h": 4}},
+        ],
+    }
+    metadata: dict[str, Any] = {
+        "name": name,
+        "namespace": "monitoring",
+        "labels": {"grafana_dashboard": "1"},
+    }
+    if substitute_disabled:
+        metadata["annotations"] = {"kustomize.toolkit.fluxcd.io/substitute": "disabled"}
+    return {
+        "apiVersion": "v1",
+        "kind": "ConfigMap",
+        "metadata": metadata,
+        "data": {f"{name}.json": json.dumps(dashboard)},
+    }
+
+
+def _valid_prometheus_rule(
+    name: str = "sample-alerts",
+    *,
+    severity: str = "warning",
+    include_for: bool = True,
+    include_summary: bool = True,
+) -> dict[str, Any]:
+    rule: dict[str, Any] = {
+        "alert": "SampleDown",
+        "expr": "up == 0",
+        "labels": {"severity": severity},
+        "annotations": {"summary": "Sample down"} if include_summary else {},
+    }
+    if include_for:
+        rule["for"] = "5m"
+    return {
+        "apiVersion": "monitoring.coreos.com/v1",
+        "kind": "PrometheusRule",
+        "metadata": {
+            "name": name,
+            "namespace": "monitoring",
+            "labels": {"role": "alert-rules"},
+        },
+        "spec": {"groups": [{"name": "sample.rules", "rules": [rule]}]},
+    }
+
+
+class VerifyObservabilityTests(unittest.TestCase):
+    def test_real_repository_passes(self) -> None:
+        errors = verify_observability(REPO_ROOT)
+        self.assertEqual(errors, [])
+
+    def test_valid_synthetic_repo_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_yaml(root / "clusters/apps/dash.yaml", _valid_dashboard_cm())
+            _write_yaml(root / "clusters/apps/alerts.yaml", _valid_prometheus_rule())
+            self.assertEqual(verify_observability(root, private-workload=False), [])
+
+    def test_catches_missing_substitute_disabled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_yaml(
+                root / "clusters/apps/dash.yaml",
+                _valid_dashboard_cm(substitute_disabled=False),
+            )
+            _write_yaml(root / "clusters/apps/alerts.yaml", _valid_prometheus_rule())
+            errors = verify_observability(root, private-workload=False)
+            self.assertTrue(any("substitute: disabled" in e for e in errors), errors)
+
+    def test_catches_panel_grid_overlap_and_duplicate_id(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            overlapping = [
+                {
+                    "id": 7,
+                    "type": "stat",
+                    "title": "P1",
+                    "gridPos": {"x": 0, "y": 0, "w": 12, "h": 4},
+                },
+                {
+                    "id": 7,
+                    "type": "stat",
+                    "title": "P2",
+                    "gridPos": {"x": 6, "y": 2, "w": 12, "h": 4},
+                },
+            ]
+            _write_yaml(root / "clusters/apps/dash.yaml", _valid_dashboard_cm(panels=overlapping))
+            _write_yaml(root / "clusters/apps/alerts.yaml", _valid_prometheus_rule())
+            errors = verify_observability(root, private-workload=False)
+            self.assertTrue(any("duplicate panel IDs" in e for e in errors), errors)
+            self.assertTrue(any("grid overlap" in e for e in errors), errors)
+
+    def test_catches_grafana_scenes_table_crash_patterns(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bad_table = [
+                {
+                    "id": 1,
+                    "type": "table",
+                    "title": "Broken Table",
+                    "gridPos": {"x": 0, "y": 0, "w": 24, "h": 8},
+                    "options": {"footer": {"show": True}},
+                    "fieldConfig": {
+                        "overrides": [
+                            {
+                                "matcher": {"id": "byName", "options": "Status"},
+                                "properties": [
+                                    {
+                                        "id": "custom.cellOptions",
+                                        "value": {"type": "color-background"},
+                                    }
+                                ],
+                            }
+                        ]
+                    },
+                }
+            ]
+            _write_yaml(root / "clusters/apps/dash.yaml", _valid_dashboard_cm(panels=bad_table))
+            _write_yaml(root / "clusters/apps/alerts.yaml", _valid_prometheus_rule())
+            errors = verify_observability(root, private-workload=False)
+            self.assertTrue(any("reducer list" in e for e in errors), errors)
+            self.assertTrue(any("missing 'mode'" in e for e in errors), errors)
+
+    def test_catches_invalid_prometheus_rule_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_yaml(root / "clusters/apps/dash.yaml", _valid_dashboard_cm())
+            _write_yaml(
+                root / "clusters/apps/alerts.yaml",
+                _valid_prometheus_rule(severity="debug", include_for=False, include_summary=False),
+            )
+            errors = verify_observability(root, private-workload=False)
+            self.assertTrue(any("missing 'for'" in e for e in errors), errors)
+            self.assertTrue(any("invalid severity" in e for e in errors), errors)
+            self.assertTrue(any("annotations.summary" in e for e in errors), errors)
+
+    def private-workload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_yaml(
+                root / "clusters/apps/private-workload-dashboard.yaml",
+                _valid_dashboard_cm(name="private-workload-dashboard"),
+            )
+            _write_yaml(root / "clusters/apps/alerts.yaml", _valid_prometheus_rule())
+            errors = verify_observability(root, private-workload=True)
+            self.assertTrue(any("diverges from utils/private-workload.py" in e for e in errors))
+
+
+if __name__ == "__main__":
+    unittest.main()

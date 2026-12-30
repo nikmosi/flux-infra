@@ -59,6 +59,15 @@
       pass_filenames = true;
     };
 
+    observability-manifests = {
+      enable = true;
+      name = "Observability manifests";
+      entry = "validate-observability";
+      files = "^(clusters/my-cluster/releases/apps/.*\\.ya?ml|utils/(private-workload|verify_observability)\\.py)$";
+      excludes = [ "^.*\\.enc\\.ya?ml$" ];
+      pass_filenames = false;
+    };
+
     # heavy — pre-push только
     trufflehog = {
       enable = true;
@@ -210,6 +219,13 @@
       cd "$DEVENV_ROOT"
 
       trivy config --severity HIGH,CRITICAL clusters/
+    '';
+
+    validate-observability.exec = ''
+      set -euo pipefail
+      cd "$DEVENV_ROOT"
+
+      exec uv run --project utils python3 utils/verify_observability.py
     '';
   };
 }
