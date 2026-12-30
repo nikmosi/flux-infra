@@ -25,6 +25,7 @@
     pkgs.kube-score
     pkgs.trivy
     pkgs.uv
+    pkgs.nodejs
   ];
 
   git-hooks.hooks = {
@@ -65,6 +66,14 @@
       entry = "validate-observability";
       files = "^(clusters/my-cluster/releases/apps/.*\\.ya?ml|utils/(private-workload|verify_observability)\\.py)$";
       excludes = [ "^.*\\.enc\\.ya?ml$" ];
+      pass_filenames = false;
+    };
+
+    forgejo-showcase = {
+      enable = true;
+      name = "Forgejo showcase JS tests";
+      entry = "validate-forgejo-showcase";
+      files = "^(clusters/my-cluster/releases/apps/templates/forgejo/home\\.tmpl|utils/test_forgejo_showcase\\.mjs)$";
       pass_filenames = false;
     };
 
@@ -226,6 +235,13 @@
       cd "$DEVENV_ROOT"
 
       exec uv run --project utils python3 utils/verify_observability.py
+    '';
+
+    validate-forgejo-showcase.exec = ''
+      set -euo pipefail
+      cd "$DEVENV_ROOT"
+
+      exec node --test utils/test_forgejo_showcase.mjs
     '';
   };
 }

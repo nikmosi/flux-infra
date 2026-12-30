@@ -7,7 +7,6 @@ resources:
 - cnpg-databases.yaml
 - cnpg.yaml
 - dozzle.yaml
-- forgejo-custom-templates.yaml
 - forgejo-describer.yaml
 - forgejo-runner.yaml
 - forgejo.yaml
@@ -52,3 +51,12 @@ resources:
 - xinfra-launcher.yaml
 - private-workload.yaml
 - zot.yaml
+configMapGenerator:
+- name: forgejo-custom-templates
+  namespace: developer-tools
+  files:
+  - home.tmpl=templates/forgejo/home.tmpl
+  options:
+    disableNameSuffixHash: true
+    annotations:
+      kustomize.toolkit.fluxcd.io/substitute: disabled
