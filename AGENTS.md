@@ -11,3 +11,7 @@ Standard 5-label vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `r
 ### Domain docs
 
 Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+
+### Dev shell & validation
+
+Run `kustomize`, `validate-*`, and `git commit` directly when already inside `devenv shell`; otherwise wrap them with `devenv shell -- <cmd>` so pre-commit hooks find `validate-kubernetes`, `validate-kustomize`, `validate-observability`, `validate-forgejo-showcase`, and `validate-utils` on `PATH`.

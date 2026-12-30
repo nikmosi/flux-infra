@@ -77,6 +77,22 @@
       pass_filenames = false;
     };
 
+    python-utils = {
+      enable = true;
+      name = "Python utils lint, typecheck & tests";
+      entry = "validate-utils";
+      files = "^utils/(.*\\.py|pyproject\\.toml)$";
+      pass_filenames = false;
+    };
+
+    kustomize-build = {
+      enable = true;
+      name = "Kustomize build validation";
+      entry = "validate-kustomize";
+      files = "^clusters/.*/(kustomization\\.ya?ml|(patches|mcp)/.*\\.ya?ml)$";
+      pass_filenames = false;
+    };
+
     # heavy — pre-push только
     trufflehog = {
       enable = true;
@@ -243,6 +259,15 @@
       cd "$DEVENV_ROOT"
 
       exec node --test utils/test_forgejo_showcase.mjs
+    '';
+
+    validate-utils.exec = ''
+      set -euo pipefail
+      cd "$DEVENV_ROOT"
+
+      uv run --project utils ruff check utils/
+      uv run --project utils mypy utils/
+      exec uv run --project utils python3 -m unittest discover -s utils -p 'test_*.py'
     '';
   };
 }
