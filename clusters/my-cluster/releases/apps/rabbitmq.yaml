@@ -1,0 +1,63 @@
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: RabbitmqCluster
+metadata:
+  name: lab-rabbitmq
+  namespace: messaging
+spec:
+  replicas: 1
+  image: rabbitmq:4-management
+  resources:
+    requests:
+      cpu: 100m
+      memory: 384Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  persistence:
+    storageClassName: longhorn-low
+    storage: 2Gi
+  rabbitmq:
+    additionalPlugins:
+      - rabbitmq_prometheus
+    additionalConfig: |
+      vm_memory_high_watermark.relative = 0.7
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: lab-rabbitmq-ui
+  namespace: messaging
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - match: Host(`rabbitmq.xinfra.ru`)
+      kind: Rule
+      services:
+        - kind: Service
+          name: lab-rabbitmq
+          namespace: messaging
+          port: 15672
+  tls:
+    options:
+      name: mtls-strict
+      namespace: networking
+    secretName: wildcard-xinfra-ru-tls
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: lab-rabbitmq
+  namespace: messaging
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: lab-rabbitmq
+      app.kubernetes.io/component: rabbitmq
+  namespaceSelector:
+    matchNames:
+      - messaging
+  endpoints:
+    - port: prometheus
+      interval: 30s

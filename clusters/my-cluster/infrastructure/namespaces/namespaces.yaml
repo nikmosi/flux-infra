@@ -33,6 +33,14 @@ metadata:
   name: database
   labels:
     name: database
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: messaging
+  labels:
+    name: messaging
+    pod-security.kubernetes.io/enforce: baseline
 # ---
 # apiVersion: v1
 # kind: Namespace

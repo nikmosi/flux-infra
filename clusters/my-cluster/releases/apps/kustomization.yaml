@@ -37,6 +37,8 @@ resources:
 - qingping-alerts.yaml
 - prometheus-remote-write-auth.yaml
 - pvcs.yaml
+- rabbitmq-topology.yaml
+- rabbitmq.yaml
 - private-workload.yaml
 - renovate.yaml
 - supersync.yaml
