@@ -42,12 +42,7 @@ spec:
     image:
       tag: "v0.4.5" # {"$imagepolicy": "flux-system:twitch-sub-bot:tag"}
     rabbitmq:
-      resources:
-        requests:
-          cpu: 250m
-          memory: 256Mi
-        limits:
-          cpu: 2000m
-          memory: 512Mi
+      enabled: false
+      existingSecret: "twitch-bot-creds"
     env:
       LIMITER_MAX_RATE: 100

@@ -57,14 +57,11 @@ spec:
       volumeSize: 1Gi
 
     rabbitmq:
-      local_setup: true
-      storageClass: "longhorn-low"
-      volumeSize: 1Gi
+      local_setup: false
 
     external_secrets:
       app_keys_existingSecret: "plane-app-keys"
       app_env_existingSecret: "plane-app-env"
-      rabbitmq_existingSecret: "plane-rabbitmq"
       storage:
         secretName: "plane-s3"
         accessKeyIdKey: "AWS_ACCESS_KEY_ID"
