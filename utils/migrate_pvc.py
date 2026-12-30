@@ -22,7 +22,8 @@ import re
 import subprocess
 import sys
 import time
-from typing import Any
+from collections.abc import Callable
+from typing import Any, Protocol
 
 from loguru import logger
 from rich.console import Console
@@ -213,9 +214,24 @@ def confirm(prompt: str, default: bool = False) -> bool:
 
 
 # --------------------------------------------------------------------------- #
-#  Shell helpers
+#  Cluster seam (Port & Production Adapter)
 # --------------------------------------------------------------------------- #
-class Runner:
+class ClusterPort(Protocol):
+    dry_run: bool
+    namespace: str
+
+    def kubectl(self, args: list[str], **kw: Any) -> subprocess.CompletedProcess[str]: ...
+
+    def kubectl_json(self, args: list[str]) -> dict[str, Any]: ...
+
+    def kubectl_jsonpath(self, args: list[str], jsonpath: str) -> str: ...
+
+    def apply_manifest(self, manifest: str, *, title: str = "Apply") -> None: ...
+
+    def delete_manifest(self, manifest: str) -> None: ...
+
+
+class SubprocessKubectlAdapter:
     def __init__(self, dry_run: bool, namespace: str) -> None:
         self.dry_run = dry_run
         self.namespace = namespace
@@ -294,10 +310,13 @@ class Runner:
             raise RuntimeError(f"kubectl delete failed:\n{cp.stderr}")
 
 
+Runner = SubprocessKubectlAdapter
+
+
 # --------------------------------------------------------------------------- #
 #  Resource listing
 # --------------------------------------------------------------------------- #
-def list_workloads(runner: Runner, wtype: str) -> list[str]:
+def list_workloads(runner: ClusterPort, wtype: str) -> list[str]:
     if runner.dry_run:
         return ["dry-run-workload"]
     data = runner.kubectl_json(
@@ -306,7 +325,7 @@ def list_workloads(runner: Runner, wtype: str) -> list[str]:
     return [item["metadata"]["name"] for item in data.get("items", [])]
 
 
-def list_pvc_for_deployment(runner: Runner, deploy: str) -> list[str]:
+def list_pvc_for_deployment(runner: ClusterPort, deploy: str) -> list[str]:
     if runner.dry_run:
         return ["dry-run-pvc"]
     data = runner.kubectl_json(
@@ -320,7 +339,7 @@ def list_pvc_for_deployment(runner: Runner, deploy: str) -> list[str]:
     return pvcs
 
 
-def list_pvc_for_sts(runner: Runner, sts: str) -> list[str]:
+def list_pvc_for_sts(runner: ClusterPort, sts: str) -> list[str]:
     if runner.dry_run:
         return ["dry-run-pvc"]
     # PVC для STS имеют имена <templateName>-<stsName>-<ordinal>
@@ -343,7 +362,7 @@ def list_pvc_for_sts(runner: Runner, sts: str) -> list[str]:
     return [p for p in pvcs if p in existing]
 
 
-def get_pvc_spec(runner: Runner, pvc_name: str) -> dict[str, Any]:
+def get_pvc_spec(runner: ClusterPort, pvc_name: str) -> dict[str, Any]:
     return runner.kubectl_json(
         ["get", "pvc", pvc_name, "-n", runner.namespace, "-o", "json"]
     )
@@ -420,7 +439,11 @@ def step(n: int, total: int, title: str) -> None:
     console.rule(f"[bold blue]Шаг {n}/{total}: {title}[/bold blue]")
 
 
-def wait_for_migrator(runner: Runner) -> None:
+def wait_for_migrator(
+    runner: ClusterPort,
+    *,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> None:
     """Стримим логи migrator, затем проверяем статус. Если не Succeeded — повторяем."""
     if runner.dry_run:
         logger.info("dry-run: пропускаем ожидание migrator")
@@ -451,7 +474,7 @@ def wait_for_migrator(runner: Runner) -> None:
                 f"kubectl logs -n {runner.namespace} {MIGRATOR_POD}"
             )
         logger.warning(f"Фаза {phase}, продолжаем ожидание...")
-        time.sleep(5)
+        sleep_fn(5)
 
     raise RuntimeError(
         f"Migrator не завершился за {MIGRATOR_TIMEOUT_S}с. "
@@ -460,12 +483,15 @@ def wait_for_migrator(runner: Runner) -> None:
 
 
 def migrate_pvc(
-    runner: Runner,
+    runner: ClusterPort,
     pvc_name: str,
     wtype: str,
     workload: str,
     target_size: str | None = None,
     target_sc: str = LONGHORN_SC,
+    *,
+    confirm_fn: Callable[[str, bool], bool] = confirm,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> None:
     total_steps = 9
     ns = runner.namespace
@@ -510,10 +536,10 @@ def migrate_pvc(
         + (f" -> [bold green]{target_sc}[/bold green]" if current_sc != target_sc else "")
     )
 
-    if current_sc == target_sc and not confirm(
+    if current_sc == target_sc and not confirm_fn(
         f"PVC {pvc_name} уже использует storageClassName={target_sc}. "
         "Продолжить миграцию?",
-        default=False,
+        False,
     ):
         logger.info("Пропуск по запросу пользователя.")
         return
@@ -528,7 +554,7 @@ def migrate_pvc(
     )
     logger.info("Ожидание остановки подов...")
     if not runner.dry_run:
-        _wait_pods_gone(runner, ns, workload, wtype)
+        _wait_pods_gone(runner, ns, workload, wtype, sleep_fn=sleep_fn)
 
     # --- Шаг 2 ---
     step(2, total_steps, f"Создание временного PVC {temp_pvc} ({target_sc})")
@@ -536,7 +562,7 @@ def migrate_pvc(
     runner.apply_manifest(manifest, title=f"PVC {temp_pvc}")
     logger.info(f"Ожидание PVC {temp_pvc} -> Bound...")
     if not runner.dry_run:
-        _wait_pvc_bound(runner, ns, temp_pvc)
+        _wait_pvc_bound(runner, ns, temp_pvc, sleep_fn=sleep_fn)
 
     # --- Шаг 3 ---
     step(3, total_steps, "Запуск pod-мигратора для копирования данных")
@@ -545,7 +571,7 @@ def migrate_pvc(
 
     # --- Шаг 4 ---
     step(4, total_steps, "Ожидание завершения копирования данных")
-    wait_for_migrator(runner)
+    wait_for_migrator(runner, sleep_fn=sleep_fn)
 
     # --- Шаг 5 ---
     step(5, total_steps, "Удаление pod-мигратора")
@@ -599,7 +625,7 @@ def migrate_pvc(
     runner.apply_manifest(new_manifest, title=f"PVC {pvc_name}")
     logger.info(f"Ожидание PVC {pvc_name} -> Bound...")
     if not runner.dry_run:
-        _wait_pvc_bound(runner, ns, pvc_name)
+        _wait_pvc_bound(runner, ns, pvc_name, sleep_fn=sleep_fn)
 
     final_pv = runner.kubectl_jsonpath(
         ["get", "pvc", pvc_name, "-n", ns], "{.spec.volumeName}"
@@ -617,7 +643,14 @@ def migrate_pvc(
 # --------------------------------------------------------------------------- #
 #  Wait helpers
 # --------------------------------------------------------------------------- #
-def _wait_pvc_bound(runner: Runner, ns: str, pvc_name: str, timeout: int = 120) -> None:
+def _wait_pvc_bound(
+    runner: ClusterPort,
+    ns: str,
+    pvc_name: str,
+    timeout: int = 120,
+    *,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> None:
     deadline = time.time() + timeout
     while time.time() < deadline:
         phase = runner.kubectl_jsonpath(
@@ -626,7 +659,7 @@ def _wait_pvc_bound(runner: Runner, ns: str, pvc_name: str, timeout: int = 120) 
         if phase == "Bound":
             logger.success(f"PVC {pvc_name} -> Bound")
             return
-        time.sleep(3)
+        sleep_fn(3)
     raise RuntimeError(
         f"PVC {pvc_name} не стал Bound за {timeout}с. "
         f"Проверьте: kubectl get pvc -n {ns} {pvc_name}"
@@ -634,7 +667,13 @@ def _wait_pvc_bound(runner: Runner, ns: str, pvc_name: str, timeout: int = 120) 
 
 
 def _wait_pods_gone(
-    runner: Runner, ns: str, workload: str, wtype: str, timeout: int = 120
+    runner: ClusterPort,
+    ns: str,
+    workload: str,
+    wtype: str,
+    timeout: int = 120,
+    *,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> None:
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -647,7 +686,7 @@ def _wait_pods_gone(
         if ready in ("", "0"):
             logger.success(f"{wtype} {workload}: 0 ready replicas")
             return
-        time.sleep(2)
+        sleep_fn(2)
     logger.warning(
         f"Поды {workload} не остановились за {timeout}с, продолжаем..."
     )
