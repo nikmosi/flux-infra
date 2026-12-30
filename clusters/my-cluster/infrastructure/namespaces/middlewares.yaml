@@ -17,6 +17,20 @@ spec:
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
+  name: forwardauth-authelia-cookie
+  namespace: security
+spec:
+  forwardAuth:
+    address: http://authelia.security.svc.cluster.local/api/authz/forward-auth
+    trustForwardHeader: true
+    authRequestHeaders:
+      - Cookie
+      - Accept
+      - User-Agent
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
   name: longhorn-buffering
   namespace: longhorn-system
 spec:

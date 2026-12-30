@@ -259,22 +259,6 @@ spec:
       protocol: TCP
 ---
 apiVersion: traefik.io/v1alpha1
-kind: Middleware
-metadata:
-  name: forwardauth-authelia-cookie
-  namespace: apps-upsnap
-  labels:
-    app.kubernetes.io/name: upsnap
-spec:
-  forwardAuth:
-    address: http://authelia.security.svc.cluster.local/api/authz/forward-auth
-    trustForwardHeader: true
-    authRequestHeaders:
-      - Cookie
-      - Accept
-      - User-Agent
----
-apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
   name: upsnap
@@ -289,7 +273,7 @@ spec:
       kind: Rule
       middlewares:
         - name: forwardauth-authelia-cookie
-          namespace: apps-upsnap
+          namespace: security
       services:
         - name: upsnap
           port: 80
