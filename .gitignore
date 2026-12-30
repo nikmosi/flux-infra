@@ -1,20 +1,53 @@
-# Devenv
+# Nix / Devenv / direnv
 .devenv*
 devenv.local.nix
 devenv.local.yaml
+.direnv/
+result
+result-*
 
-# direnv
-.direnv
-
-# pre-commit
+# Git hooks
 .pre-commit-config.yaml
-.env
 
-# Unencrypted secrets (only track *.enc.yaml)
+# Secrets & local env (only track *.enc.yaml / *.enc.yml)
+.env
+.env.*
+!.env.example
 **/secrets/*.yaml
 !**/secrets/*.enc.yaml
+**/secrets/*.yml
+!**/secrets/*.enc.yml
+*.key
+*.pem
+*.age
+kubeconfig
+kubeconfig.*
 
-# Archives & Superpowers
+# Python (utils/)
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+
+# Node.js
+node_modules/
+
+# Editors & OS
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+
+# Local artifacts & agent workspaces
 *.7z
 mods/
 .superpowers/
