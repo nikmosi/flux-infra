@@ -1,6 +1,6 @@
 # Deploy Plane CE on Shared CNPG and Dedicated Timeweb S3 Without OIDC or mTLS
 
-We deploy Plane Community Edition (`makeplane/plane-ce` Helm chart) in a dedicated `apps-plane` namespace (`pod-security.kubernetes.io/enforce: baseline`), exposed at `https://plane.xinfra.ru` on Traefik `websecure` without `mtls-strict` or `forwardauth-authelia`. PostgreSQL runs on the shared HA CNPG cluster `lab-postgres` (with `max_connections` raised to `200`), attachments live in a dedicated Timeweb S3 bucket (`plane-uploads`) isolated from the CNPG/Longhorn backup bucket, and Valkey/RabbitMQ stay chart-bundled on `longhorn-low`.
+We deploy Plane Community Edition (`makeplane/plane-ce` Helm chart) in a dedicated `apps-plane` namespace (`pod-security.kubernetes.io/enforce: baseline`), exposed at `https://plane.xinfra.ru` on Traefik `websecure` without `mtls-strict` or `forwardauth-authelia`. PostgreSQL runs on the shared HA CNPG cluster `lab-postgres` (with `max_connections` raised to `200`), attachments live in a dedicated Timeweb S3 bucket (`plane-uploads`) isolated from the CNPG/Longhorn backup bucket, and Valkey stays chart-bundled on `longhorn-low` (RabbitMQ was originally chart-bundled and moved to the shared `lab-rabbitmq` instance in [0002-shared-rabbitmq.md](0002-shared-rabbitmq.md)).
 
 ## Considered Options
 
