@@ -97,7 +97,7 @@
     trufflehog = {
       enable = true;
       name = "TruffleHog";
-      entry = "trufflehog git file://. --since-commit HEAD~1 --fail";
+      entry = "${pkgs.trufflehog}/bin/trufflehog git file://. --since-commit HEAD~1 --fail";
       pass_filenames = false;
       stages = [ "pre-push" ];
     };
