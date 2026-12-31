@@ -1,20 +1,22 @@
-# Issue tracker: Forgejo
+# Issue tracker: GitHub
 
-Issues and specs for this repo live in Forgejo at `https://git.xinfra.ru/nikmosi/flux-infra` (`owner: "nikmosi"`, `repo: "flux-infra"`).
+Issues, specs, and pull requests for this repo live on GitHub at `https://github.com/nikmosi/flux-infra` (`nikmosi/flux-infra`).
 
-Use `forgejo_mcp` (authenticated as `Artas` with Write access) for all operations. Fall back to the `tea` CLI (`-r nikmosi/flux-infra`) only when `forgejo_mcp` is unavailable or for local-git helpers such as `tea pr checkout` (note: the default `tea` login `xinfra` uses the human admin account `nikmosi`).
+Use the `gh` CLI (`gh -R nikmosi/flux-infra ...`, or bare `gh ...` inside this repo where `origin` points to `git@github.com:nikmosi/flux-infra.git`) for all operations.
+
+> **Scope note:** Non-critical application repositories (`forgejo-describer`, `qinping-air-monitor`, `twitch-sub-bot`, `gloria`) remain hosted on in-cluster Forgejo (`https://git.xinfra.ru`, via `forgejo_mcp`). Historical `flux-infra` issues/PRs live in the read-only `nikmosi/flux-infra-archive` repo on Forgejo. Do **not** push `flux-infra` changes or open `flux-infra` PRs against in-cluster Forgejo (see `docs/adr/0003-github-primary-gitops-source.md`).
 
 ## Conventions
 
-- **Create an issue**: `forgejo_mcp` `create_issue` (`owner: "nikmosi"`, `repo: "flux-infra"`, `title`, `body`, `labels`, `assignees`).
-- **Read an issue**: `get_issue_by_index` + `list_issue_comments`.
-- **List issues**: `list_repo_issues` with appropriate `state` (`open`/`closed`/`all`) and `labels` filters.
-- **Make an issue a sub-issue of a parent**: Forgejo does not have native GitHub sub-issues. Put `Part of #<parent>` at the top of the child body and add `- [ ] #<child>` to a task list in the parent body.
-- **Blocking**: Use Forgejo's **native issue dependencies** (enabled on this repo): `add_issue_dependency` / `remove_issue_dependency` / `list_issue_dependencies` / `list_issue_dependents`. If unavailable, fall back to a `Blocked by: #<n>, #<n>` line at the top of the child body. A ticket is unblocked when every dependency is closed.
-- **Count open blockers**: call `list_issue_dependencies` on the issue and count entries with `state == "open"` (0 means startable).
-- **Comment on an issue**: `create_issue_comment`.
-- **List / create / apply / remove labels**: `list_repo_labels` (**always pass `include_org_labels: false`** to avoid a `403 read:organization` scope error), `create_repo_label`, `add_issue_labels`, `remove_issue_labels`.
-- **Close**: post the explanation with `create_issue_comment`, then `issue_state_change` (`state: "closed"`).
+- **Create an issue**: `gh issue create --title "..." --body "..." --label "..."`
+- **Read an issue**: `gh issue view <n> --comments` (or `--json number,title,body,state,labels,assignees,comments`).
+- **List issues**: `gh issue list --state open|closed|all --label "..."`
+- **Make an issue a sub-issue of a parent**: Put `Part of #<parent>` at the top of the child body and add `- [ ] #<child>` to a task list in the parent body.
+- **Blocking**: Put `Blocked by: #<n>, #<n>` at the top of the child body. A ticket is unblocked when every blocker is closed.
+- **Count open blockers**: inspect each blocker in `Blocked by:` with `gh issue view <n> --json state` and count entries with `state == "OPEN"` (0 means startable).
+- **Comment on an issue**: `gh issue comment <n> --body "..."`
+- **List / create / apply / remove labels**: `gh label list`, `gh label create ...`, `gh issue edit <n> --add-label ...` / `--remove-label ...`
+- **Close**: `gh issue close <n> --comment "..."`
 
 File issues only into `nikmosi/flux-infra`. Never file into `mattpocock/skills` (the repo these skills come from).
 
@@ -22,17 +24,17 @@ File issues only into `nikmosi/flux-infra`. Never file into `mattpocock/skills` 
 
 **PRs as a request surface: no.** _(Set to `yes` if this repo treats external PRs as feature requests; `/triage` reads this flag.)_
 
-When set to `yes`, PRs run through the same labels and states as issues, using the `forgejo_mcp` equivalents:
+When set to `yes`, PRs run through the same labels and states as issues, using the `gh pr` equivalents:
 
-- **Read a PR**: `get_pull_request_by_index`, `list_issue_comments` / `list_pull_review_comments`, and `get_pull_request_diff`.
-- **List open PRs for triage**: `list_repo_pull_requests` (`state: "open"`).
-- **Comment / label / close**: `create_issue_comment`, `add_issue_labels` / `remove_issue_labels`, `update_pull_request` (`state: "closed"`).
+- **Read a PR**: `gh pr view <n> --comments` and `gh pr diff <n>`.
+- **List open PRs for triage**: `gh pr list --state open`.
+- **Comment / label / close**: `gh pr comment <n> --body "..."`, `gh pr edit <n> --add-label ...` / `--remove-label ...`, `gh pr close <n> --comment "..."`.
 
-Forgejo shares one number space across issues and PRs, so a bare `#42` may be either: resolve with `get_pull_request_by_index` and fall back to `get_issue_by_index`.
+GitHub shares one number space across issues and PRs, so a bare `#42` may be either: check with `gh pr view 42` and fall back to `gh issue view 42`.
 
 ## When a skill says "publish to the issue tracker"
 
-Create a Forgejo issue in `nikmosi/flux-infra`.
+Create a GitHub issue in `nikmosi/flux-infra` via `gh issue create`.
 
 ## When a skill says "fetch the relevant ticket"
 
@@ -44,7 +46,7 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
 
 - **Map**: a single issue labelled `wayfinder:map`, holding the Notes / Decisions-so-far / Fog body.
 - **Child ticket**: add the child to a task list in the map body and put `Part of #<map>` at the top of the child body. Labels: `wayfinder:<type>` (`research`/`prototype`/`grilling`/`task`). Once claimed, the ticket is assigned to the driving dev.
-- **Blocking**: see **Blocking** under Conventions (`add_issue_dependency`).
-- **Frontier query**: read the children from the map's task list in map order, fetch each with `get_issue_by_index` + `list_issue_dependencies`, and pick the first open child with no assignee and 0 open dependencies.
-- **Claim**: `update_issue` to assign the driving dev, as the session's first write.
-- **Resolve**: `create_issue_comment` with the answer, `issue_state_change` (`state: "closed"`), then add a context pointer (gist + link) under the map's `## Decisions so far` heading.
+- **Blocking**: see **Blocking** under Conventions (`Blocked by: #<n>`).
+- **Frontier query**: read the children from the map's task list in map order, fetch each with `gh issue view <n> --json state,assignees,body`, check any `Blocked by:` references, and pick the first open child with no assignee and 0 open blockers.
+- **Claim**: `gh issue edit <n> --add-assignee @me` as the session's first write.
+- **Resolve**: `gh issue close <n> --comment "..."` with the answer, then add a context pointer (gist + link) under the map's `## Decisions so far` heading.

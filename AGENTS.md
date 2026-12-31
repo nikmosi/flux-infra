@@ -2,7 +2,7 @@
 
 ### Issue tracker
 
-Issues live in Forgejo at `git.xinfra.ru/nikmosi/flux-infra` (via `forgejo_mcp`, with `tea` CLI as fallback). See `docs/agents/issue-tracker.md`.
+Issues and PRs for `flux-infra` live on GitHub at `github.com/nikmosi/flux-infra` (via `gh` CLI). Non-critical app repos (`forgejo-describer`, `qinping-air-monitor`, `twitch-sub-bot`, `gloria`) remain on in-cluster Forgejo (`git.xinfra.ru`, via `forgejo_mcp`). See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

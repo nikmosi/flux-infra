@@ -53,3 +53,51 @@ devenv shell        # войти в dev-окружение
 kustomize build clusters/my-cluster/infrastructure  # проверить сборку
 flux diff kustomization infrastructure              # посмотреть diff
 ```
+
+## Cold-bootstrap / Disaster Recovery
+
+Критический GitOps-контур (`nikmosi/flux-infra` и `nikmosi/apps-charts`) размещён в приватных репозиториях на GitHub (см. `docs/adr/0003-github-primary-gitops-source.md`), поэтому восстановление кластера с нуля не зависит от внутрикластерного Forgejo.
+
+### Необходимые внешние ключи
+
+Перед запуском на чистом кластере нужны два ключа из внешнего бэкапа:
+
+1. **`sops-age`** — приватный age-ключ (`age.agekey`) для расшифровки SOPS-секретов (`clusters/my-cluster/secrets/*.enc.yaml`).
+2. **`flux-system`** — SSH Deploy Key (`identity` и `identity.pub`, права Read/Write) для `ssh://git@github.com/nikmosi/flux-infra.git`.
+
+### Порядок восстановления
+
+1. Создать namespace `flux-system`:
+
+   ```bash
+   kubectl create namespace flux-system
+   ```
+
+2. Создать стартовые секреты `sops-age` и `flux-system`:
+
+   ```bash
+   kubectl create secret generic sops-age \
+     --namespace=flux-system \
+     --from-file=age.agekey=/path/to/age.agekey
+
+   kubectl create secret generic flux-system \
+     --namespace=flux-system \
+     --from-file=identity=/path/to/flux-system-deploy-key \
+     --from-file=identity.pub=/path/to/flux-system-deploy-key.pub \
+     --from-literal=known_hosts="$(ssh-keyscan github.com)"
+   ```
+
+3. Установить `flux-operator` из OCI-чарта:
+
+   ```bash
+   helm install flux-operator oci://ghcr.io/controlplaneio-fluxcd/charts/flux-operator \
+     --namespace flux-system
+   ```
+
+4. Применить `FluxInstance`:
+
+   ```bash
+   kubectl apply -f clusters/my-cluster/flux-system/flux-instance.yaml
+   ```
+
+После этого `FluxInstance` развернёт контроллеры Flux и начнёт синхронизацию `clusters/my-cluster` из `ssh://git@github.com/nikmosi/flux-infra.git` (`refs/heads/main`), последовательно применит стадии из `kustomizations/stages.yaml` и автоматически расшифрует все остальные секреты (включая deploy key для `apps-charts`).
