@@ -88,37 +88,108 @@ def _match_forbidden_text(
     return findings
 
 
+_SOPS_ENC_RE = re.compile(r"^ENC\[[A-Za-z0-9_]+,[^\n\r\]]+\]$")
+_KIND_SECRET_RE = re.compile(
+    r"""(?:^\s*|[{,]\s*)['"]?kind['"]?\s*:\s*['"]?Secret['"]?\b""",
+    re.MULTILINE,
+)
+
+
+def _is_sops_encrypted(value: Any) -> bool:
+    return isinstance(value, str) and bool(_SOPS_ENC_RE.fullmatch(value.strip()))
+
+
+def _has_unencrypted_secret_data(doc: dict[str, Any]) -> bool:
+    for field_name in ("data", "stringData"):
+        section = doc.get(field_name)
+        if not isinstance(section, dict):
+            continue
+        for value in section.values():
+            if value is None or value == "":
+                continue
+            if not _is_sops_encrypted(value):
+                return True
+    return False
+
+
+def _has_unencrypted_last_applied(node: Any) -> bool:
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if "last-applied-configuration" in str(key):
+                if not _is_sops_encrypted(value):
+                    return True
+            elif _has_unencrypted_last_applied(value):
+                return True
+    elif isinstance(node, list):
+        return any(_has_unencrypted_last_applied(item) for item in node)
+    return False
+
+
 def _check_yaml_blob(sha: str, paths: list[str], text: str) -> list[Finding]:
     findings: list[Finding] = []
     yaml_paths = [p for p in paths if p.endswith((".yaml", ".yml")) and "/templates/" not in p]
     if not yaml_paths:
         return findings
 
-    location = f"blob:{sha[:10]} ({', '.join(yaml_paths[:3])})"
-    if "last-applied-configuration" in text:
-        for line in text.splitlines():
-            if "last-applied-configuration" in line and "ENC[" not in line:
-                findings.append(
-                    Finding(
-                        category="unencrypted-last-applied-configuration",
-                        location=location,
-                        detail="Unencrypted last-applied-configuration annotation in YAML file",
-                    )
-                )
-                break
+    has_last_applied = "last-applied-configuration" in text
+    has_secret_hint = "kind" in text and "Secret" in text
+    if not has_last_applied and not has_secret_hint:
+        return findings
 
-    if "kind:" in text and "Secret" in text:
-        try:
-            docs = list(yaml.safe_load_all(text))
-        except yaml.YAMLError:
-            docs = []
+    location = f"blob:{sha[:10]} ({', '.join(yaml_paths[:3])})"
+    try:
+        docs = list(yaml.safe_load_all(text))
+    except yaml.YAMLError:
+        if has_last_applied:
+            findings.append(
+                Finding(
+                    category="unencrypted-last-applied-configuration",
+                    location=location,
+                    detail=(
+                        "Malformed YAML blob contains last-applied-configuration (failing closed)"
+                    ),
+                )
+            )
+        if has_secret_hint and _KIND_SECRET_RE.search(text):
+            findings.append(
+                Finding(
+                    category="malformed-secret-yaml",
+                    location=location,
+                    detail="Malformed YAML blob declares kind: Secret (failing closed)",
+                )
+            )
+        return findings
+
+    if has_last_applied and any(_has_unencrypted_last_applied(doc) for doc in docs):
+        findings.append(
+            Finding(
+                category="unencrypted-last-applied-configuration",
+                location=location,
+                detail="Unencrypted last-applied-configuration annotation in YAML file",
+            )
+        )
+
+    if has_secret_hint:
         for doc in docs:
-            if isinstance(doc, dict) and doc.get("kind") == "Secret" and "sops" not in doc:
+            if not isinstance(doc, dict) or doc.get("kind") != "Secret":
+                continue
+            if "sops" not in doc:
                 findings.append(
                     Finding(
                         category="plaintext-secret",
                         location=location,
                         detail="Plaintext Kubernetes Secret manifest without SOPS encryption",
+                    )
+                )
+                break
+            if _has_unencrypted_secret_data(doc):
+                findings.append(
+                    Finding(
+                        category="unencrypted-secret-data",
+                        location=location,
+                        detail=(
+                            "SOPS Secret manifest contains unencrypted data or stringData values"
+                        ),
                     )
                 )
                 break
@@ -176,10 +247,18 @@ def _check_all_paths(repo: Path, config: GateConfig) -> list[Finding]:
     if not config.forbidden_path_globs:
         return []
     findings: list[Finding] = []
-    raw = _git(repo, "log", "--all", "--pretty=format:", "--name-only").decode(
-        "utf-8", errors="replace"
-    )
-    all_paths = sorted({line.strip() for line in raw.splitlines() if line.strip()})
+    raw = _git(
+        repo,
+        "-c",
+        "core.quotepath=false",
+        "log",
+        "--all",
+        "-m",
+        "--pretty=format:",
+        "--name-only",
+        "-z",
+    ).decode("utf-8", errors="replace")
+    all_paths = sorted({entry.strip("\r\n") for entry in raw.split("\x00") if entry.strip("\r\n")})
     for file_path in all_paths:
         for glob_pat in config.forbidden_path_globs:
             if fnmatch.fnmatch(file_path, glob_pat):

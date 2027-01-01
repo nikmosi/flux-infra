@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -14,12 +15,17 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 GATE_SCRIPT = REPO_ROOT / "utils" / "check_history_gate.py"
 
 
+def _clean_git_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def _git(repo: Path, *args: str) -> None:
     subprocess.run(
         ["git", "-C", str(repo), *args],
         check=True,
         capture_output=True,
         text=True,
+        env=_clean_git_env(),
     )
 
 
@@ -33,7 +39,7 @@ def _run_gate(
         cfg_path = repo.parent / "gate-config.json"
         cfg_path.write_text(json.dumps(config), encoding="utf-8")
         cmd.extend(["--config", str(cfg_path)])
-    return subprocess.run(cmd, capture_output=True, text=True, check=False)
+    return subprocess.run(cmd, capture_output=True, text=True, check=False, env=_clean_git_env())
 
 
 class HistoryGateTests(unittest.TestCase):
@@ -60,6 +66,93 @@ class HistoryGateTests(unittest.TestCase):
         )
         _git(self.repo, "add", ".")
         _git(self.repo, "commit", "-m", "feat: add encrypted secret")
+
+        res = _run_gate(self.repo)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_fails_closed_on_malformed_yaml_declaring_kind_secret(self) -> None:
+        (self.repo / "broken-secret.yaml").write_text(
+            "apiVersion: v1\n"
+            "kind: Secret\n"
+            "metadata:\n"
+            "  name: broken\n"
+            "stringData:\n"
+            "  token: [unterminated\n",
+            encoding="utf-8",
+        )
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "feat: commit malformed secret yaml")
+
+        res = _run_gate(self.repo)
+        combined = res.stdout + res.stderr
+        self.assertNotEqual(res.returncode, 0, combined)
+        self.assertIn("broken-secret.yaml", combined)
+
+    def test_ignores_malformed_yaml_without_kind_secret(self) -> None:
+        (self.repo / "broken-non-secret.yaml").write_text(
+            "apiVersion: external-secrets.io/v1beta1\n"
+            "kind: SecretStore\n"
+            "metadata:\n"
+            "  name: broken\n"
+            "spec: [unterminated\n",
+            encoding="utf-8",
+        )
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "feat: commit malformed non-secret yaml")
+
+        res = _run_gate(self.repo)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_rejects_sops_secret_with_unencrypted_data_or_string_data(self) -> None:
+        (self.repo / "partial-stringdata.enc.yaml").write_text(
+            "apiVersion: v1\n"
+            "kind: Secret\n"
+            "metadata:\n"
+            "  name: partial-stringdata\n"
+            "stringData:\n"
+            "  encrypted: ENC[AES256_GCM,data:abc,iv:def,tag:ghi,type:str]\n"
+            "  leaked: plaintext-value\n"
+            "sops:\n"
+            "  version: 3.13.1\n",
+            encoding="utf-8",
+        )
+        (self.repo / "partial-data.enc.yaml").write_text(
+            "apiVersion: v1\n"
+            "kind: Secret\n"
+            "metadata:\n"
+            "  name: partial-data\n"
+            "data:\n"
+            "  leaked: cGxhaW50ZXh0\n"
+            "sops:\n"
+            "  version: 3.13.1\n",
+            encoding="utf-8",
+        )
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "feat: add partially unencrypted sops secrets")
+
+        res = _run_gate(self.repo)
+        combined = res.stdout + res.stderr
+        self.assertNotEqual(res.returncode, 0, combined)
+        self.assertIn("partial-stringdata.enc.yaml", combined)
+        self.assertIn("partial-data.enc.yaml", combined)
+
+    def test_accepts_sops_secret_with_empty_or_null_data_entries(self) -> None:
+        (self.repo / "empty-values.enc.yaml").write_text(
+            "apiVersion: v1\n"
+            "kind: Secret\n"
+            "metadata:\n"
+            "  name: empty-values\n"
+            "data:\n"
+            "  empty_str: ''\n"
+            "  null_val: null\n"
+            "stringData:\n"
+            "  token: ENC[AES256_GCM,data:abc,iv:def,tag:ghi,type:str]\n"
+            "sops:\n"
+            "  version: 3.13.1\n",
+            encoding="utf-8",
+        )
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "feat: add sops secret with empty and null values")
 
         res = _run_gate(self.repo)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -99,6 +192,66 @@ class HistoryGateTests(unittest.TestCase):
         res = _run_gate(self.repo)
         self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("last-applied-configuration", res.stdout + res.stderr)
+
+    def test_accepts_multiline_sops_encrypted_last_applied_configuration(self) -> None:
+        (self.repo / "multiline-encrypted.enc.yaml").write_text(
+            "apiVersion: v1\n"
+            "kind: Secret\n"
+            "metadata:\n"
+            "  name: valid-multiline\n"
+            "  annotations:\n"
+            "    kubectl.kubernetes.io/last-applied-configuration: |\n"
+            "      ENC[AES256_GCM,data:abc,iv:def,tag:ghi,type:str]\n"
+            "stringData:\n"
+            "  token: ENC[AES256_GCM,data:abc,iv:def,tag:ghi,type:str]\n"
+            "sops:\n"
+            "  version: 3.13.1\n",
+            encoding="utf-8",
+        )
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "feat: add multiline encrypted last-applied-configuration")
+
+        res = _run_gate(self.repo)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_rejects_partially_encrypted_last_applied_configuration(self) -> None:
+        (self.repo / "partial-embedded.enc.yaml").write_text(
+            "apiVersion: v1\n"
+            "kind: Secret\n"
+            "metadata:\n"
+            "  name: partial-embedded\n"
+            "  annotations:\n"
+            "    kubectl.kubernetes.io/last-applied-configuration: "
+            '\'{"secret":"plain","x":"ENC[AES256_GCM,data:a,iv:b,tag:c,type:str]"}\'\n'
+            "stringData:\n"
+            "  token: ENC[AES256_GCM,data:abc,iv:def,tag:ghi,type:str]\n"
+            "sops:\n"
+            "  version: 3.13.1\n",
+            encoding="utf-8",
+        )
+        (self.repo / "partial-concat.enc.yaml").write_text(
+            "apiVersion: v1\n"
+            "kind: Secret\n"
+            "metadata:\n"
+            "  name: partial-concat\n"
+            "  annotations:\n"
+            "    kubectl.kubernetes.io/last-applied-configuration: |\n"
+            "      ENC[AES256_GCM,data:a,iv:b,tag:c,type:str]\n"
+            "      plaintext-leak\n"
+            "stringData:\n"
+            "  token: ENC[AES256_GCM,data:abc,iv:def,tag:ghi,type:str]\n"
+            "sops:\n"
+            "  version: 3.13.1\n",
+            encoding="utf-8",
+        )
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "feat: add partially encrypted last-applied-configuration")
+
+        res = _run_gate(self.repo)
+        combined = res.stdout + res.stderr
+        self.assertNotEqual(res.returncode, 0, combined)
+        self.assertIn("partial-embedded.enc.yaml", combined)
+        self.assertIn("partial-concat.enc.yaml", combined)
 
     def test_rejects_historical_plaintext_secret_even_with_braces(self) -> None:
         secret_file = self.repo / "leaked-secret.yaml"
@@ -172,6 +325,53 @@ class HistoryGateTests(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("forbidden-path", res.stdout + res.stderr)
 
+    def test_rejects_non_ascii_forbidden_path(self) -> None:
+        non_ascii = self.repo / "docs" / "секрет" / "план.md"
+        non_ascii.parent.mkdir(parents=True)
+        non_ascii.write_text("draft\n", encoding="utf-8")
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "docs: add non-ascii path")
+
+        res = _run_gate(
+            self.repo,
+            config={"forbidden_path_globs": ["docs/секрет/*"]},
+        )
+        combined = res.stdout + res.stderr
+        self.assertNotEqual(res.returncode, 0, combined)
+        self.assertIn("forbidden-path", combined)
+        self.assertIn("docs/секрет/план.md", combined)
+
+    def test_rejects_forbidden_path_introduced_in_merge_commit(self) -> None:
+        (self.repo / "base.txt").write_text("base\n", encoding="utf-8")
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "chore: base")
+
+        _git(self.repo, "checkout", "-b", "feature")
+        (self.repo / "feature.txt").write_text("feature\n", encoding="utf-8")
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "feat: branch commit")
+
+        _git(self.repo, "checkout", "main")
+        (self.repo / "main.txt").write_text("main\n", encoding="utf-8")
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "chore: main commit")
+
+        _git(self.repo, "merge", "--no-ff", "--no-commit", "feature")
+        evil = self.repo / "docs" / "superpowers" / "evil-merge.md"
+        evil.parent.mkdir(parents=True)
+        evil.write_text("introduced during merge\n", encoding="utf-8")
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "merge: introduce forbidden path in merge commit")
+
+        res = _run_gate(
+            self.repo,
+            config={"forbidden_path_globs": ["docs/superpowers/*"]},
+        )
+        combined = res.stdout + res.stderr
+        self.assertNotEqual(res.returncode, 0, combined)
+        self.assertIn("forbidden-path", combined)
+        self.assertIn("docs/superpowers/evil-merge.md", combined)
+
     def test_scans_all_repeated_repo_flags(self) -> None:
         (self.repo / "leaked.yaml").write_text(
             "apiVersion: v1\nkind: Secret\nmetadata:\n  name: bad\nstringData:\n  k: v\n",
@@ -202,6 +402,7 @@ class HistoryGateTests(unittest.TestCase):
             capture_output=True,
             text=True,
             check=False,
+            env=_clean_git_env(),
         )
         self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn(f"FAIL: 1 history gate finding(s) in {self.repo}", res.stderr)
