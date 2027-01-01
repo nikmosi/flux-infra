@@ -23,7 +23,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import yaml
 from rich.console import Console
@@ -54,18 +54,19 @@ console = Console()
 # --------------------------------------------------------------------------- #
 #  Logging helpers (direct rich console output)
 # --------------------------------------------------------------------------- #
-_LEVEL_STYLES: dict[str, str] = {
+LogLevel = Literal["DEBUG", "INFO", "SUCCESS", "WARNING"]
+
+_LEVEL_STYLES: dict[LogLevel, str] = {
     "DEBUG": "dim cyan",
     "INFO": "bold cyan",
     "SUCCESS": "bold green",
     "WARNING": "bold yellow",
-    "ERROR": "bold red",
 }
 
 
-def log(level: str, message: str) -> None:
+def log(level: LogLevel, message: str) -> None:
     """Выводит лог-сообщение напрямую через rich Console с экранированием markup."""
-    style = _LEVEL_STYLES.get(level, "white")
+    style = _LEVEL_STYLES[level]
     time_str = time.strftime("%Y-%m-%d %H:%M:%S")
     console.print(
         f"[dim]{time_str}[/dim] [{style}]{level:<8}[/] {escape(message)}",
