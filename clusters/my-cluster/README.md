@@ -56,7 +56,7 @@ flux diff kustomization infrastructure              # посмотреть diff
 
 ## Cold-bootstrap / Disaster Recovery
 
-Критический GitOps-контур (`nikmosi/flux-infra` и `nikmosi/apps-charts`) размещён в приватных репозиториях на GitHub (см. `docs/adr/0003-github-primary-gitops-source.md`), поэтому восстановление кластера с нуля не зависит от внутрикластерного Forgejo.
+Критический GitOps-контур (`nikmosi/flux-infra` и `nikmosi/apps-charts`) размещён на GitHub (см. `docs/adr/0004-public-gitops-contour-and-private-overlay.md`), поэтому восстановление кластера с нуля не зависит от внутрикластерного Forgejo.
 
 ### Необходимые внешние ключи
 
@@ -100,4 +100,4 @@ flux diff kustomization infrastructure              # посмотреть diff
    kubectl apply -f clusters/my-cluster/flux-system/flux-instance.yaml
    ```
 
-После этого `FluxInstance` развернёт контроллеры Flux и начнёт синхронизацию `clusters/my-cluster` из `ssh://git@github.com/nikmosi/flux-infra.git` (`refs/heads/main`), последовательно применит стадии из `kustomizations/stages.yaml` и автоматически расшифрует все остальные секреты (включая deploy key для `apps-charts`).
+После этого `FluxInstance` развернёт контроллеры Flux и начнёт синхронизацию `clusters/my-cluster` из `ssh://git@github.com/nikmosi/flux-infra.git` (`refs/heads/main`), последовательно применит стадии из `kustomizations/stages.yaml` и автоматически расшифрует все остальные секреты (включая deploy key для `flux-private`).
