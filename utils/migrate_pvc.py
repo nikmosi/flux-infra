@@ -39,8 +39,26 @@ MIGRATOR_POD = "data-migrator"
 MIGRATOR_IMAGE = "alpine:latest"
 MIGRATOR_TIMEOUT_S = 1800  # 30 минут максимум на один PVC
 
-# Валидация размера PVC: <число><суффикс>, суффиксы k8s (Ki/Mi/Gi/Ti/Pi/Ei)
+# Валидация размера PVC: целое положительное число + двоичный суффикс k8s (Ki/Mi/Gi/Ti/Pi/Ei)
 _SIZE_RE = re.compile(r"^\d+(Ki|Mi|Gi|Ti|Pi|Ei)\Z")
+# Парсинг размеров k8s для сравнения (включая десятичные и дробные значения, например 10G, 1.5Gi)
+_PARSE_SIZE_RE = re.compile(r"^(\d+(?:\.\d+)?)(Ki|Mi|Gi|Ti|Pi|Ei|k|K|M|G|T|P|E)\Z")
+_GIB_BYTES = 1024.0 ** 3
+_SIZE_MULTIPLIERS: dict[str, float] = {
+    "Ki": 1 / (1024 * 1024),
+    "Mi": 1 / 1024,
+    "Gi": 1.0,
+    "Ti": 1024.0,
+    "Pi": 1024.0 * 1024.0,
+    "Ei": 1024.0 ** 3,
+    "k": 1e3 / _GIB_BYTES,
+    "K": 1e3 / _GIB_BYTES,
+    "M": 1e6 / _GIB_BYTES,
+    "G": 1e9 / _GIB_BYTES,
+    "T": 1e12 / _GIB_BYTES,
+    "P": 1e15 / _GIB_BYTES,
+    "E": 1e18 / _GIB_BYTES,
+}
 _DRY_RUN_PVC_DATA: dict[str, Any] = {
     "spec": {
         "resources": {"requests": {"storage": "1Gi"}},
@@ -85,15 +103,13 @@ def validate_size(size: str) -> bool:
 
 
 def parse_size_gib(size: str) -> float | None:
-    """Парсит размер в Gi для сравнения. Возвращает None, если не удалось."""
-    m = _SIZE_RE.fullmatch(size)
+    """Парсит размер k8s в GiB для сравнения. Возвращает None, если не удалось."""
+    m = _PARSE_SIZE_RE.fullmatch(size)
     if not m:
         return None
-    value = int(m.group(0)[:-2])
-    suffix = size[-2:]
-    multipliers = {"Ki": 1 / (1024 * 1024), "Mi": 1 / 1024, "Gi": 1.0,
-                   "Ti": 1024.0, "Pi": 1024 * 1024.0, "Ei": 1024 ** 3}
-    return value * multipliers[suffix]
+    value = float(m.group(1))
+    suffix = m.group(2)
+    return value * _SIZE_MULTIPLIERS[suffix]
 
 
 # --------------------------------------------------------------------------- #
@@ -247,7 +263,7 @@ class SubprocessKubectlAdapter:
         *,
         capture: bool = False,
         check: bool = True,
-        timeout: int | None = None,
+        timeout: float | None = None,
     ) -> subprocess.CompletedProcess[str]:
         log_cmd(args)
         if self.dry_run:
@@ -321,7 +337,7 @@ def list_pvc_for_deployment(runner: ClusterPort, deploy: str) -> list[str]:
         ["get", "deployment", deploy, "-n", runner.namespace, "-o", "json"]
     )
     pvcs: list[str] = []
-    for vol in data["spec"]["template"]["spec"].get("volumes", []):
+    for vol in data["spec"]["template"]["spec"].get("volumes") or []:
         pvc = vol.get("persistentVolumeClaim")
         if pvc and "claimName" in pvc:
             pvcs.append(pvc["claimName"])
@@ -335,7 +351,7 @@ def list_pvc_for_sts(runner: ClusterPort, sts: str) -> list[str]:
     sts_data = runner.kubectl_json(
         ["get", "statefulset", sts, "-n", runner.namespace, "-o", "json"]
     )
-    templates = sts_data["spec"].get("volumeClaimTemplates", [])
+    templates = sts_data["spec"].get("volumeClaimTemplates") or []
     template_names = [t["metadata"]["name"] for t in templates]
     if not template_names:
         return []
@@ -372,21 +388,23 @@ def build_pvc_manifest(
     *,
     volume_name: str | None = None,
 ) -> str:
-    am = "\n".join(f"    - {m}" for m in access_modes)
-    vol_line = f"  volumeName: {volume_name}\n" if volume_name else ""
-    return f"""apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: {name}
-  namespace: {namespace}
-spec:
-  accessModes:
-{am}
-  storageClassName: {sc}
-{vol_line}  resources:
-    requests:
-      storage: {size}
-"""
+    spec: dict[str, Any] = {
+        "accessModes": list(access_modes),
+        "storageClassName": sc,
+        "resources": {"requests": {"storage": size}},
+    }
+    if volume_name:
+        spec["volumeName"] = volume_name
+    manifest: dict[str, Any] = {
+        "apiVersion": "v1",
+        "kind": "PersistentVolumeClaim",
+        "metadata": {
+            "name": name,
+            "namespace": namespace,
+        },
+        "spec": spec,
+    }
+    return yaml.safe_dump(manifest, sort_keys=False)
 
 
 _MIGRATOR_COPY_SCRIPT = """set -eu
@@ -402,7 +420,7 @@ echo DONE
 
 def _extract_security_context(
     workload_data: dict[str, Any], pvc_name: str, *, workload: str | None = None
-) -> tuple[int, int, int]:
+) -> tuple[int, int, int | None]:
     spec = workload_data.get("spec") or {}
     pod_spec = (spec.get("template") or {}).get("spec") or {}
     pod_sc = pod_spec.get("securityContext") or {}
@@ -442,12 +460,18 @@ def _extract_security_context(
 
     run_as_user = int(raw_uid) if raw_uid is not None else 1000
     if raw_fs_group is not None:
-        fs_group = int(raw_fs_group)
+        fs_group: int | None = int(raw_fs_group)
     elif raw_gid is not None:
         fs_group = int(raw_gid)
+    elif run_as_user == 0:
+        fs_group = None
     else:
         fs_group = run_as_user
-    run_as_group = int(raw_gid) if raw_gid is not None else fs_group
+    run_as_group = (
+        int(raw_gid)
+        if raw_gid is not None
+        else (fs_group if fs_group is not None else run_as_user)
+    )
     return run_as_user, run_as_group, fs_group
 
 
@@ -530,13 +554,13 @@ def wait_for_migrator(
         return
 
     deadline = time.time() + MIGRATOR_TIMEOUT_S
-    while time.time() < deadline:
+    while (remaining := deadline - time.time()) > 0:
         log("INFO", "Стриминг логов migrator (kubectl logs -f)...")
         try:
             runner.kubectl(
                 ["logs", "-n", runner.namespace, MIGRATOR_POD, "-f"],
                 check=False,
-                timeout=600,
+                timeout=min(600.0, remaining),
             )
         except subprocess.TimeoutExpired:
             log("WARNING", "kubectl logs -f превысил таймаут, проверяем статус...")
@@ -554,7 +578,7 @@ def wait_for_migrator(
                 f"kubectl logs -n {runner.namespace} {MIGRATOR_POD}"
             )
         log("WARNING", f"Фаза {phase}, продолжаем ожидание...")
-        sleep_fn(5)
+        sleep_fn(min(5, remaining))
 
     raise RuntimeError(
         f"Migrator не завершился за {MIGRATOR_TIMEOUT_S}с. "
@@ -597,8 +621,10 @@ def migrate_pvc(
     if not validate_size(target_size):
         print_error_panel(
             f"Некорректный размер PVC: '{target_size}'.\n"
-            "Ожидается формат <число><суффикс>, например: 15Gi, 500Mi, 2Ti.\n"
-            "Допустимые суффиксы: Ki, Mi, Gi, Ti, Pi, Ei."
+            "Ожидается целое положительное число с двоичным суффиксом, "
+            "например: 15Gi, 500Mi, 2Ti.\n"
+            "Допустимые суффиксы: Ki, Mi, Gi, Ti, Pi, Ei "
+            "(десятичные и дробные значения не поддерживаются)."
         )
         raise RuntimeError(f"Некорректный размер PVC: {target_size}")
 
@@ -623,7 +649,8 @@ def migrate_pvc(
 
     temp_pvc = f"{pvc_name}-longhorn"
     wl_selector: str | None = None
-    wl_uid, wl_gid, wl_fs_group = 1000, 1000, 1000
+    wl_uid, wl_gid = 1000, 1000
+    wl_fs_group: int | None = 1000
     if not runner.dry_run:
         workload_data = runner.kubectl_json(["get", wtype, workload, "-n", ns, "-o", "json"])
         wl_selector = _build_label_selector(workload_data, wtype, workload)
@@ -908,6 +935,22 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    if args.yes:
+        missing = [
+            flag
+            for flag, value in (
+                ("--workload-type", args.workload_type),
+                ("--workload", args.workload),
+                ("--pvc", args.pvc),
+            )
+            if not value
+        ]
+        if missing:
+            print_error_panel(
+                "В режиме --yes необходимо явно указать флаги: " + ", ".join(missing)
+            )
+            return 1
+
     if args.dry_run:
         log("WARNING", "DRY-RUN режим: команды не выполняются")
     global _AUTO_CONFIRM
@@ -985,16 +1028,23 @@ def main() -> int:
         label = "--target-size" if args.target_size is not None else "размер PVC"
         print_error_panel(
             f"Некорректный {label}: '{target_size}'.\n"
-            "Ожидается формат <число><суффикс>, например: 15Gi, 500Mi, 2Ti.\n"
-            "Допустимые суффиксы: Ki, Mi, Gi, Ti, Pi, Ei."
+            "Ожидается целое положительное число с двоичным суффиксом, "
+            "например: 15Gi, 500Mi, 2Ti.\n"
+            "Допустимые суффиксы: Ki, Mi, Gi, Ti, Pi, Ei "
+            "(десятичные и дробные значения не поддерживаются)."
         )
         return 1
 
     # Предупреждение при уменьшении
     src_gib = parse_size_gib(source_size)
     dst_gib = parse_size_gib(target_size)
-    is_shrink = src_gib is not None and dst_gib is not None and dst_gib < src_gib
-    if is_shrink:
+    if src_gib is None or dst_gib is None:
+        print_warning_panel(
+            f"Не удалось сравнить размеры PVC ({source_size} -> {target_size}).\n"
+            "Проверка уменьшения PVC пропущена — убедитесь вручную, что данные помещаются!",
+            title="Проверка размера",
+        )
+    elif dst_gib < src_gib:
         print_warning_panel(
             f"Уменьшение PVC: {source_size} -> {target_size}\n"
             "[bold]Убедитесь, что данные помещаются в новый размер![/bold]\n"

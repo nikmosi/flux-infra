@@ -45,6 +45,7 @@ class InMemoryClusterAdapter:
         self.get_pods_returncode: int = 0
         self.get_pods_stderr: str = ""
         self.logs_timeouts_remaining: int = 0
+        self.logs_call_timeouts: list[int | float | None] = []
         self._pv_seq = 0
 
     def add_pvc(
@@ -136,6 +137,7 @@ class InMemoryClusterAdapter:
             return subprocess.CompletedProcess(["kubectl", *args], 0, "", "")
 
         if cmd == "logs":
+            self.logs_call_timeouts.append(kw.get("timeout"))
             if self.logs_timeouts_remaining > 0:
                 self.logs_timeouts_remaining -= 1
                 raise subprocess.TimeoutExpired(["kubectl", *args], kw.get("timeout", 600))
@@ -254,6 +256,97 @@ class MigratePvcTests(unittest.TestCase):
         self.assertEqual(mp.parse_size_gib("512Mi"), 0.5)
         self.assertIsNone(mp.parse_size_gib("bad"))
 
+    def test_parse_size_gib_supports_decimal_and_fractional_quantities(self) -> None:
+        gib = 1024.0 ** 3
+        self.assertAlmostEqual(mp.parse_size_gib("10G") or 0.0, 10e9 / gib)
+        self.assertAlmostEqual(mp.parse_size_gib("500M") or 0.0, 500e6 / gib)
+        self.assertAlmostEqual(mp.parse_size_gib("1000k") or 0.0, 1e6 / gib)
+        self.assertAlmostEqual(mp.parse_size_gib("1000K") or 0.0, 1e6 / gib)
+        self.assertAlmostEqual(mp.parse_size_gib("1T") or 0.0, 1e12 / gib)
+        self.assertAlmostEqual(mp.parse_size_gib("1P") or 0.0, 1e15 / gib)
+        self.assertAlmostEqual(mp.parse_size_gib("1E") or 0.0, 1e18 / gib)
+        self.assertEqual(mp.parse_size_gib("1.5Gi"), 1.5)
+        self.assertEqual(mp.parse_size_gib("0.5Ti"), 512.0)
+        self.assertAlmostEqual(mp.parse_size_gib("2.5G") or 0.0, 2.5e9 / gib)
+        for rejected in ("1.5Gi", "10G", "500M", "10.0Gi"):
+            with self.subTest(rejected=rejected):
+                self.assertFalse(mp.validate_size(rejected))
+
+    def test_main_shrink_warning_for_decimal_fractional_and_unparseable_source(self) -> None:
+        cases = [
+            ("10G", "9Gi", "Уменьшение PVC"),
+            ("1.5Gi", "1Gi", "Уменьшение PVC"),
+            ("10e9", "5Gi", "Не удалось сравнить размеры PVC"),
+        ]
+        for source_size, target_size, expected_text in cases:
+            with self.subTest(source=source_size, target=target_size):
+                cluster = InMemoryClusterAdapter("apps")
+                cluster.deployments["demo"] = {
+                    "spec": {"selector": {"matchLabels": {"app": "demo"}}},
+                    "status": {"readyReplicas": 1},
+                }
+                cluster.add_pvc("demo-data", size=source_size, sc="local-path")
+                buf = io.StringIO()
+                test_console = Console(file=buf, force_terminal=False, width=200)
+                argv = [
+                    "migrate_pvc.py",
+                    "--namespace",
+                    "apps",
+                    "--workload-type",
+                    "deployment",
+                    "--workload",
+                    "demo",
+                    "--pvc",
+                    "demo-data",
+                    "--target-size",
+                    target_size,
+                    "--yes",
+                ]
+                with (
+                    patch.object(mp, "console", test_console),
+                    patch.object(mp, "_AUTO_CONFIRM", False),
+                    patch.object(mp.sys, "argv", argv),
+                    patch.object(mp, "Runner", return_value=cluster),
+                    patch.object(mp.time, "sleep", lambda _: None),
+                ):
+                    rc = mp.main()
+                self.assertEqual(rc, 0)
+                self.assertIn(expected_text, buf.getvalue())
+
+        # 10G (~9.31GiB) -> 10Gi is growing, not shrinking
+        cluster = InMemoryClusterAdapter("apps")
+        cluster.deployments["demo"] = {
+            "spec": {"selector": {"matchLabels": {"app": "demo"}}},
+            "status": {"readyReplicas": 1},
+        }
+        cluster.add_pvc("demo-data", size="10G", sc="local-path")
+        buf = io.StringIO()
+        test_console = Console(file=buf, force_terminal=False, width=200)
+        argv = [
+            "migrate_pvc.py",
+            "--namespace",
+            "apps",
+            "--workload-type",
+            "deployment",
+            "--workload",
+            "demo",
+            "--pvc",
+            "demo-data",
+            "--target-size",
+            "10Gi",
+            "--yes",
+        ]
+        with (
+            patch.object(mp, "console", test_console),
+            patch.object(mp, "_AUTO_CONFIRM", False),
+            patch.object(mp.sys, "argv", argv),
+            patch.object(mp, "Runner", return_value=cluster),
+            patch.object(mp.time, "sleep", lambda _: None),
+        ):
+            rc = mp.main()
+        self.assertEqual(rc, 0)
+        self.assertNotIn("Уменьшение PVC", buf.getvalue())
+
     def test_full_nine_step_migration_sequence(self) -> None:
         cluster = InMemoryClusterAdapter("apps", migrator_phases=["Running", "Succeeded"])
         cluster.deployments["demo"] = {"status": {"readyReplicas": 1}}
@@ -370,6 +463,40 @@ class MigratePvcTests(unittest.TestCase):
 
         self.assertEqual(mp.list_pvc_for_deployment(cluster, "web"), ["web-pvc"])
         self.assertEqual(mp.list_pvc_for_sts(cluster, "db"), ["pgdata-db-0"])
+
+    def test_list_pvc_handles_explicit_null_volumes_and_templates(self) -> None:
+        cluster = InMemoryClusterAdapter("apps")
+        cluster.deployments["stateless"] = {
+            "spec": {"template": {"spec": {"volumes": None}}}
+        }
+        cluster.statefulsets["empty-sts"] = {
+            "spec": {"replicas": 1, "volumeClaimTemplates": None}
+        }
+        self.assertEqual(mp.list_pvc_for_deployment(cluster, "stateless"), [])
+        self.assertEqual(mp.list_pvc_for_sts(cluster, "empty-sts"), [])
+
+    def test_build_pvc_manifest_uses_safe_yaml_serialization(self) -> None:
+        # Special YAML characters must round-trip cleanly rather than injecting keys
+        manifest = mp.build_pvc_manifest(
+            "pvc: injected\n  bad",
+            "ns: test",
+            "10Gi",
+            ["ReadWriteOnce"],
+            "sc: special",
+            volume_name="pv: 'quoted'",
+        )
+        parsed = yaml.safe_load(manifest)
+        self.assertEqual(parsed["metadata"]["name"], "pvc: injected\n  bad")
+        self.assertEqual(parsed["metadata"]["namespace"], "ns: test")
+        self.assertEqual(parsed["spec"]["storageClassName"], "sc: special")
+        self.assertEqual(parsed["spec"]["volumeName"], "pv: 'quoted'")
+        self.assertEqual(parsed["spec"]["resources"]["requests"]["storage"], "10Gi")
+        self.assertEqual(parsed["spec"]["accessModes"], ["ReadWriteOnce"])
+
+        without_vol = yaml.safe_load(
+            mp.build_pvc_manifest("data", "apps", "5Gi", ["ReadWriteOnce"], "longhorn-low")
+        )
+        self.assertNotIn("volumeName", without_vol["spec"])
 
     def test_empty_pv_name_aborts_before_deleting_either_pvc(self) -> None:
         cluster = InMemoryClusterAdapter("apps")
@@ -713,6 +840,88 @@ class MigratePvcTests(unittest.TestCase):
         self.assertEqual(sc2["runAsGroup"], 102)
         self.assertEqual(sc2["fsGroup"], 102)
 
+    def test_inherited_root_uid_without_groups_omits_fs_group(self) -> None:
+        for source, workload_spec in (
+            (
+                "pod",
+                {
+                    "selector": {"matchLabels": {"app": "root-pod"}},
+                    "template": {
+                        "spec": {
+                            "securityContext": {"runAsUser": 0},
+                            "containers": [{"name": "app"}],
+                        }
+                    },
+                },
+            ),
+            (
+                "container",
+                {
+                    "selector": {"matchLabels": {"app": "root-ctr"}},
+                    "template": {
+                        "spec": {
+                            "volumes": [
+                                {"name": "data", "persistentVolumeClaim": {"claimName": "root-pvc"}}
+                            ],
+                            "containers": [
+                                {
+                                    "name": "app",
+                                    "securityContext": {"runAsUser": 0},
+                                    "volumeMounts": [{"name": "data", "mountPath": "/data"}],
+                                }
+                            ],
+                        }
+                    },
+                },
+            ),
+        ):
+            with self.subTest(source=source):
+                cluster = InMemoryClusterAdapter("apps")
+                cluster.deployments["root-app"] = {
+                    "spec": workload_spec,
+                    "status": {"readyReplicas": 1},
+                }
+                cluster.add_pvc("root-pvc", size="5Gi", sc="local-path")
+                mp.migrate_pvc(
+                    cluster,
+                    "root-pvc",
+                    "deployment",
+                    "root-app",
+                    target_size="5Gi",
+                    target_sc="longhorn-low",
+                    sleep_fn=lambda _: None,
+                )
+                sc = cluster.applied_manifests[mp.MIGRATOR_POD]["spec"]["securityContext"]
+                self.assertFalse(sc["runAsNonRoot"])
+                self.assertEqual(sc["runAsUser"], 0)
+                self.assertEqual(sc["runAsGroup"], 0)
+                self.assertNotIn("fsGroup", sc)
+
+    def test_inherited_root_uid_preserves_explicit_fs_group_or_gid(self) -> None:
+        wl_fs = {
+            "spec": {
+                "template": {
+                    "spec": {
+                        "securityContext": {"runAsUser": 0, "fsGroup": 2000},
+                        "containers": [{"name": "app"}],
+                    }
+                }
+            }
+        }
+        self.assertEqual(mp._extract_security_context(wl_fs, "pvc"), (0, 2000, 2000))
+
+        wl_gid = {
+            "spec": {
+                "template": {
+                    "spec": {
+                        "securityContext": {"runAsUser": 0, "runAsGroup": 3000},
+                        "containers": [{"name": "app"}],
+                    }
+                }
+            }
+        }
+        self.assertEqual(mp._extract_security_context(wl_gid, "pvc"), (0, 3000, 3000))
+
     def test_list_pvc_for_sts_works_when_replicas_zero(self) -> None:
         cluster = InMemoryClusterAdapter("apps")
         cluster.statefulsets["db"] = {
@@ -892,6 +1101,44 @@ class MigratePvcTests(unittest.TestCase):
             "15Gi",
         )
 
+    def test_main_yes_fails_non_interactively_when_required_flags_missing(self) -> None:
+        cases = [
+            (["--workload", "demo", "--pvc", "demo-data"], ["--workload-type"]),
+            (["--workload-type", "deployment", "--pvc", "demo-data"], ["--workload"]),
+            (["--workload-type", "deployment", "--workload", "demo"], ["--pvc"]),
+            ([], ["--workload-type", "--workload", "--pvc"]),
+        ]
+        for extra_args, expected_flags in cases:
+            with self.subTest(missing=expected_flags):
+                buf = io.StringIO()
+                test_console = Console(file=buf, force_terminal=False, width=200)
+                argv = ["migrate_pvc.py", "--namespace", "apps", "--yes", *extra_args]
+                with (
+                    patch.object(mp, "console", test_console),
+                    patch.object(mp, "_AUTO_CONFIRM", False),
+                    patch.object(mp.sys, "argv", argv),
+                    patch.object(
+                        mp,
+                        "Runner",
+                        side_effect=AssertionError("Runner must not be instantiated"),
+                    ),
+                    patch.object(
+                        mp.Prompt,
+                        "ask",
+                        side_effect=AssertionError("Prompt.ask must not be called in --yes mode"),
+                    ),
+                    patch.object(
+                        mp.Confirm,
+                        "ask",
+                        side_effect=AssertionError("Confirm.ask must not be called in --yes mode"),
+                    ),
+                ):
+                    rc = mp.main()
+                self.assertEqual(rc, 1)
+                output = buf.getvalue()
+                for flag in expected_flags:
+                    self.assertIn(flag, output)
+
     def test_migrate_pvc_auto_confirm_defaults_target_size_without_prompting(self) -> None:
         cluster = InMemoryClusterAdapter("apps")
         cluster.deployments["demo"] = {"status": {"readyReplicas": 1}}
@@ -1063,6 +1310,143 @@ class MigratePvcTests(unittest.TestCase):
             mp.wait_for_migrator(cluster, sleep_fn=sleeps.append)
 
         self.assertEqual(sleeps, [5, 5])
+
+    def test_wait_for_migrator_clamps_timeout_to_remaining_deadline(self) -> None:
+        cluster = InMemoryClusterAdapter("apps", migrator_phases=["Running", "Running"])
+        cluster.logs_timeouts_remaining = 2
+        sleeps: list[float] = []
+
+        # start=0 -> deadline=1800; calls at 1680 (120s left), 1797.5 (2.5s left), 1801 (expired)
+        with (
+            patch(
+                "migrate_pvc.time.time",
+                side_effect=[0.0, 1680.0, 1797.5, 1801.0],
+            ),
+            self.assertRaisesRegex(
+                RuntimeError, f"Migrator не завершился за {mp.MIGRATOR_TIMEOUT_S}с"
+            ),
+        ):
+            mp.wait_for_migrator(cluster, sleep_fn=sleeps.append)
+
+        self.assertEqual(cluster.logs_call_timeouts, [120.0, 2.5])
+        self.assertEqual(sleeps, [5, 2.5])
+
+    def test_wait_for_migrator_dry_run_skips_kubectl(self) -> None:
+        cluster = InMemoryClusterAdapter("apps", dry_run=True)
+        mp.wait_for_migrator(cluster, sleep_fn=lambda _: None)
+        self.assertEqual(cluster.events, [])
+
+    def test_wait_pvc_bound_raises_on_timeout(self) -> None:
+        cluster = InMemoryClusterAdapter("apps")
+        cluster.pvcs["demo-data"] = {
+            "metadata": {"name": "demo-data", "namespace": "apps"},
+            "spec": {"resources": {"requests": {"storage": "10Gi"}}},
+            "status": {"phase": "Pending"},
+        }
+        sleeps: list[float] = []
+        with (
+            patch("migrate_pvc.time.time", side_effect=[0.0, 1.0, 121.0]),
+            self.assertRaisesRegex(RuntimeError, "не стал Bound за 120с"),
+        ):
+            mp._wait_pvc_bound(
+                cluster, "apps", "demo-data", timeout=120, sleep_fn=sleeps.append
+            )
+        self.assertEqual(sleeps, [3])
+
+    def test_main_rejects_decimal_and_fractional_target_sizes(self) -> None:
+        for source_size, extra_args in (
+            ("10Gi", ["--target-size", "1.5Gi"]),
+            ("10Gi", ["--target-size", "10G"]),
+            ("10G", []),
+        ):
+            with self.subTest(source=source_size, args=extra_args):
+                cluster = InMemoryClusterAdapter("apps")
+                cluster.add_pvc("demo-data", size=source_size, sc="local-path")
+                buf = io.StringIO()
+                test_console = Console(file=buf, force_terminal=False, width=200)
+                argv = [
+                    "migrate_pvc.py",
+                    "--namespace",
+                    "apps",
+                    "--workload-type",
+                    "deployment",
+                    "--workload",
+                    "demo",
+                    "--pvc",
+                    "demo-data",
+                    "--yes",
+                    *extra_args,
+                ]
+                with (
+                    patch.object(mp, "console", test_console),
+                    patch.object(mp, "_AUTO_CONFIRM", False),
+                    patch.object(mp.sys, "argv", argv),
+                    patch.object(mp, "Runner", return_value=cluster),
+                ):
+                    rc = mp.main()
+                self.assertEqual(rc, 1)
+                self.assertIn("десятичные и дробные", buf.getvalue())
+                self.assertFalse(any(e.startswith("kubectl:scale") for e in cluster.events))
+
+    def test_main_error_and_cancel_branches(self) -> None:
+        base_argv = [
+            "migrate_pvc.py",
+            "--namespace",
+            "apps",
+            "--workload-type",
+            "deployment",
+            "--workload",
+            "demo",
+            "--pvc",
+            "demo-data",
+        ]
+
+        # cluster-info failure -> 1
+        cluster_fail = InMemoryClusterAdapter("apps")
+        with (
+            patch.object(mp, "_AUTO_CONFIRM", False),
+            patch.object(mp.sys, "argv", [*base_argv, "--yes"]),
+            patch.object(mp, "Runner", return_value=cluster_fail),
+            patch.object(cluster_fail, "kubectl", side_effect=RuntimeError("unreachable")),
+        ):
+            self.assertEqual(mp.main(), 1)
+
+        # Decline flux suspend prompt -> 1
+        cluster_suspend = InMemoryClusterAdapter("apps")
+        with (
+            patch.object(mp, "_AUTO_CONFIRM", False),
+            patch.object(mp.sys, "argv", base_argv),
+            patch.object(mp, "Runner", return_value=cluster_suspend),
+            patch.object(mp.Confirm, "ask", return_value=False),
+        ):
+            self.assertEqual(mp.main(), 1)
+
+        # Accept flux suspend, decline final confirm -> 0
+        cluster_cancel = InMemoryClusterAdapter("apps")
+        cluster_cancel.add_pvc("demo-data", size="10Gi", sc="local-path")
+        with (
+            patch.object(mp, "_AUTO_CONFIRM", False),
+            patch.object(mp.sys, "argv", [*base_argv, "--target-size", "10Gi"]),
+            patch.object(mp, "Runner", return_value=cluster_cancel),
+            patch.object(mp.Confirm, "ask", side_effect=[True, False]),
+        ):
+            self.assertEqual(mp.main(), 0)
+
+        # KeyboardInterrupt -> 130; unexpected Exception -> 1
+        for exc, expected_rc in (
+            (KeyboardInterrupt(), 130),
+            (RuntimeError("boom"), 1),
+        ):
+            with self.subTest(exc=type(exc).__name__):
+                cluster = InMemoryClusterAdapter("apps")
+                cluster.add_pvc("demo-data", size="10Gi", sc="local-path")
+                with (
+                    patch.object(mp, "_AUTO_CONFIRM", False),
+                    patch.object(mp.sys, "argv", [*base_argv, "--yes"]),
+                    patch.object(mp, "Runner", return_value=cluster),
+                    patch.object(mp, "migrate_pvc", side_effect=exc),
+                ):
+                    self.assertEqual(mp.main(), expected_rc)
 
 
 if __name__ == "__main__":
