@@ -8,44 +8,15 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-import yaml
+from manifest_test_helpers import load_doc
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 UPSNAP_MANIFEST = REPO_ROOT / "clusters" / "my-cluster" / "releases" / "apps" / "upsnap.yaml"
 
 
-def _load_upsnap_docs() -> list[dict[str, Any]]:
-    return [
-        doc
-        for doc in yaml.safe_load_all(UPSNAP_MANIFEST.read_text(encoding="utf-8"))
-        if isinstance(doc, dict)
-    ]
-
-
-def _find_doc(docs: list[dict[str, Any]], kind: str, name: str) -> dict[str, Any]:
-    for doc in docs:
-        meta = doc.get("metadata")
-        if doc.get("kind") == kind and isinstance(meta, dict) and meta.get("name") == name:
-            return doc
-    raise AssertionError(f"Resource {kind}/{name} not found in {UPSNAP_MANIFEST}")
-
-
-def _find_proxy_workload(docs: list[dict[str, Any]]) -> dict[str, Any]:
-    for doc in docs:
-        meta = doc.get("metadata")
-        if (
-            doc.get("kind") in {"Deployment", "DaemonSet"}
-            and isinstance(meta, dict)
-            and meta.get("name") == "upsnap-proxy"
-        ):
-            return doc
-    raise AssertionError(f"Workload upsnap-proxy not found in {UPSNAP_MANIFEST}")
-
-
 class UpsnapProxyTests(unittest.TestCase):
     def test_upsnap_proxy_nginx_exposes_local_healthz_endpoint(self) -> None:
-        docs = _load_upsnap_docs()
-        cm = _find_doc(docs, "ConfigMap", "upsnap-proxy-nginx")
+        cm = load_doc(UPSNAP_MANIFEST, "ConfigMap", "upsnap-proxy-nginx")
         conf: str = cm["data"]["default.conf.template"]
 
         match = re.search(r"location\s*=\s*/healthz\s*\{([^}]*)\}", conf, re.DOTALL)
@@ -56,8 +27,7 @@ class UpsnapProxyTests(unittest.TestCase):
         self.assertNotIn("proxy_pass", block)
 
     def test_upsnap_proxy_decouples_liveness_from_upstream_readiness(self) -> None:
-        docs = _load_upsnap_docs()
-        workload = _find_proxy_workload(docs)
+        workload = load_doc(UPSNAP_MANIFEST, "DaemonSet", "upsnap-proxy")
         containers: list[dict[str, Any]] = workload["spec"]["template"]["spec"]["containers"]
         nginx = next(c for c in containers if c["name"] == "nginx")
 
@@ -71,13 +41,12 @@ class UpsnapProxyTests(unittest.TestCase):
             self.assertNotIn("pod-probes-identical", ignore)
 
     def test_upsnap_proxy_runs_as_daemonset_without_stale_node_pinning(self) -> None:
-        docs = _load_upsnap_docs()
-        daemonset = _find_doc(docs, "DaemonSet", "upsnap-proxy")
+        daemonset = load_doc(UPSNAP_MANIFEST, "DaemonSet", "upsnap-proxy")
         self.assertNotIn("replicas", daemonset["spec"])
         pod_spec: dict[str, Any] = daemonset["spec"]["template"]["spec"]
         self.assertNotIn("affinity", pod_spec)
 
-        service = _find_doc(docs, "Service", "upsnap")
+        service = load_doc(UPSNAP_MANIFEST, "Service", "upsnap")
         self.assertEqual(
             service["spec"]["selector"],
             {"app.kubernetes.io/name": "upsnap-proxy"},
