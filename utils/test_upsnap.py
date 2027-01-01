@@ -5,13 +5,11 @@ from __future__ import annotations
 
 import re
 import unittest
-from pathlib import Path
 from typing import Any
 
-from manifest_test_helpers import load_doc
+from manifest_test_helpers import APPS_DIR, load_doc
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-UPSNAP_MANIFEST = REPO_ROOT / "clusters" / "my-cluster" / "releases" / "apps" / "upsnap.yaml"
+UPSNAP_MANIFEST = APPS_DIR / "upsnap.yaml"
 
 
 class UpsnapProxyTests(unittest.TestCase):
