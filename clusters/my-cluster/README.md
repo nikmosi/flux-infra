@@ -33,7 +33,7 @@ clusters/my-cluster/
 5. `traefik-configs` — Traefik Middleware, TLSOption (`mtls-strict`) и IngressRoute для Flux Web UI (`dependsOn: infrastructure, secrets`)
 6. `cert-manager-configs` — ClusterIssuer и wildcard certificate (`dependsOn: releases, secrets`)
 7. `rabbitmq-operators` — операторы RabbitMQ (`dependsOn: releases`)
-8. `platform-operators` — платформенные операторы с CRD: `longhorn`, `kube-prometheus-stack`, `cnpg` (`dependsOn: sources, infrastructure, secrets, cert-manager-configs`, `timeout: 25m0s`)
+8. `platform-operators` — платформенные операторы с CRD: `longhorn`, `kube-prometheus-stack`, `cnpg` (`dependsOn: sources, infrastructure, secrets, cert-manager-configs`, `timeout: 40m0s`)
 9. `apps` — HelmRelease приложений, CR операторов и pvcs (`dependsOn: secrets, traefik-configs, cert-manager-configs, rabbitmq-operators, platform-operators`)
 10. `flux-private` — приватный оверлей (`dependsOn: sources, apps`)
 

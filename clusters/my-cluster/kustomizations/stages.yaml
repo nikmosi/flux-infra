@@ -172,7 +172,7 @@ spec:
   sourceRef:
     kind: GitRepository
     name: flux-system
-  timeout: 25m0s
+  timeout: 40m0s
   wait: true
   decryption:
     provider: sops

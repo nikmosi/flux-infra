@@ -32,6 +32,7 @@ PLATFORM_OPERATOR_RELEASES = {
 PLATFORM_OPERATOR_CR_KINDS = {
     "Cluster",
     "Database",
+    "DatabaseRole",
     "ScheduledBackup",
     "BackupTarget",
     "RecurringJob",
@@ -77,6 +78,14 @@ def _depends_on(stage: dict[str, Any]) -> set[str]:
 
 def _stage_path(stage: dict[str, Any]) -> Path:
     return REPO_ROOT / str(stage["spec"]["path"]).lstrip("./")
+
+
+def _helm_releases(docs: tuple[dict[str, Any], ...]) -> dict[tuple[str, str], dict[str, Any]]:
+    return {
+        (str(doc["metadata"]["namespace"]), str(doc["metadata"]["name"])): doc
+        for doc in docs
+        if doc.get("kind") == "HelmRelease"
+    }
 
 
 @functools.cache
@@ -230,8 +239,8 @@ class FluxColdBootstrapTests(unittest.TestCase):
         self.assertIs(spec.get("wait"), True)
         self.assertGreaterEqual(
             _parse_go_duration_seconds(str(spec["timeout"])),
-            1500,
-            "platform-operators timeout must be at least 25m0s",
+            2400,
+            "platform-operators timeout must be at least 40m0s",
         )
         self.assertTrue(
             {"sources", "infrastructure", "secrets", "cert-manager-configs"}.issubset(
@@ -254,18 +263,10 @@ class FluxColdBootstrapTests(unittest.TestCase):
         operator_docs = _render_kustomize(_stage_path(stages["platform-operators"]))
         app_docs = _render_kustomize(_stage_path(stages["apps"]))
 
-        operator_hrs = {
-            (str(doc["metadata"]["namespace"]), str(doc["metadata"]["name"])): doc
-            for doc in operator_docs
-            if doc.get("kind") == "HelmRelease"
-        }
+        operator_hrs = _helm_releases(operator_docs)
         self.assertEqual(set(operator_hrs), PLATFORM_OPERATOR_RELEASES)
 
-        app_hrs = {
-            (str(doc["metadata"]["namespace"]), str(doc["metadata"]["name"]))
-            for doc in app_docs
-            if doc.get("kind") == "HelmRelease"
-        }
+        app_hrs = set(_helm_releases(app_docs))
         self.assertEqual(
             app_hrs & PLATFORM_OPERATOR_RELEASES,
             set(),
@@ -313,13 +314,8 @@ class FluxColdBootstrapTests(unittest.TestCase):
 
     def test_longhorn_helmrelease_interval_is_10m(self) -> None:
         stages = _load_stages()
-        operator_docs = _render_kustomize(_stage_path(stages["platform-operators"]))
-        longhorn = next(
-            doc
-            for doc in operator_docs
-            if doc.get("kind") == "HelmRelease"
-            and doc.get("metadata", {}).get("name") == "longhorn"
-        )
+        operator_hrs = _helm_releases(_render_kustomize(_stage_path(stages["platform-operators"])))
+        longhorn = operator_hrs[("longhorn-system", "longhorn")]
         self.assertEqual(longhorn["spec"].get("interval"), "10m")
 
 
