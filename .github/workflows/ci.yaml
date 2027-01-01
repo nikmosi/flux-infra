@@ -68,7 +68,10 @@ jobs:
       - name: Lint YAML
         run: |
           set -euo pipefail
-          mapfile -d "" -t files < <(
+          files=()
+          while IFS= read -r -d "" f; do
+            [[ -f "$f" ]] && files+=("$f")
+          done < <(
             git ls-files -z '*.yaml' '*.yml' | grep -zvE '\.enc\.ya?ml$' || true
           )
           if (( ${#files[@]} > 0 )); then
