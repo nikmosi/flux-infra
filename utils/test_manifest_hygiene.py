@@ -274,6 +274,76 @@ class ManifestHygieneTests(unittest.TestCase):
                         f"unused mcp-ntfy entry remains in OIDC client {client.get('client_id')}",
                     )
 
+    def test_longhorn_ui_enforces_authelia_2fa_and_mtls(self) -> None:
+        route_doc = load_doc(
+            CLUSTER_ROOT / "releases" / "apps" / "longhorn.yaml",
+            "IngressRoute",
+            "longhorn",
+        )
+        routes: list[dict[str, Any]] = route_doc["spec"]["routes"]
+        ui_routes = [r for r in routes if "longhorn.xinfra.ru" in str(r.get("match", ""))]
+        self.assertEqual(len(ui_routes), 1, "expected a single IngressRoute rule for longhorn UI")
+
+        middlewares: list[dict[str, Any]] = ui_routes[0].get("middlewares", [])
+        authelia_mw = {"name": "forwardauth-authelia", "namespace": "security"}
+        buffering_mw = {"name": "longhorn-buffering", "namespace": "longhorn-system"}
+        self.assertIn(
+            authelia_mw,
+            middlewares,
+            "Longhorn UI IngressRoute must attach Authelia forward-auth middleware",
+        )
+        self.assertIn(
+            buffering_mw,
+            middlewares,
+            "Longhorn UI IngressRoute must keep longhorn-buffering middleware",
+        )
+        self.assertLess(
+            middlewares.index(authelia_mw),
+            middlewares.index(buffering_mw),
+            "Authelia forward-auth must run before longhorn-buffering",
+        )
+        self.assertEqual(
+            route_doc["spec"]["tls"]["options"],
+            {"name": "mtls-strict", "namespace": "networking"},
+            "Longhorn UI IngressRoute must keep mtls-strict TLS options",
+        )
+
+        authelia_hr = load_doc(
+            CLUSTER_ROOT / "releases" / "apps" / "authelia.yaml",
+            "HelmRelease",
+            "authelia",
+        )
+        rules: list[dict[str, Any]] = authelia_hr["spec"]["values"]["configMap"]["access_control"][
+            "rules"
+        ]
+        longhorn_policies = [
+            rule.get("policy")
+            for rule in rules
+            if "longhorn.xinfra.ru" in rule.get("domain", [])
+        ]
+        self.assertEqual(
+            longhorn_policies,
+            ["two_factor"],
+            "Authelia must enforce two_factor policy for longhorn.xinfra.ru",
+        )
+
+    def test_authelia_omits_dead_prometheus_and_loki_rules(self) -> None:
+        authelia_hr = load_doc(
+            CLUSTER_ROOT / "releases" / "apps" / "authelia.yaml",
+            "HelmRelease",
+            "authelia",
+        )
+        rules: list[dict[str, Any]] = authelia_hr["spec"]["values"]["configMap"]["access_control"][
+            "rules"
+        ]
+        domains = [d for rule in rules for d in rule.get("domain", [])]
+        for dead_domain in ("prometheus.xinfra.ru", "loki.xinfra.ru"):
+            self.assertNotIn(
+                dead_domain,
+                domains,
+                f"dead Authelia access_control rule for {dead_domain} must be removed",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

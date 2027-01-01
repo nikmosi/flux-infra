@@ -293,17 +293,6 @@ spec:
               - pgadmin.xinfra.ru
             policy: one_factor
           - domain:
-              - prometheus.xinfra.ru
-            resources:
-              - "^/api/v1/write([/?].*)?$"
-            policy: bypass
-          - domain:
-              - loki.xinfra.ru
-            resources:
-              - "^/(loki/)?api/v1/push([/?].*)?$"
-              - "^/ready$"
-            policy: one_factor
-          - domain:
               - "*.xinfra.ru"
             policy: two_factor
 
