@@ -14,6 +14,7 @@ GUARDRAIL_SCRIPT = REPO_ROOT / "scripts" / "check-secret-guardrails.sh"
 VALIDATE_RENDERED_SCRIPT = REPO_ROOT / "scripts" / "validate-rendered.sh"
 VALIDATE_KUBERNETES_SCRIPT = REPO_ROOT / "scripts" / "validate-kubernetes.sh"
 VALIDATE_KUSTOMIZE_SCRIPT = REPO_ROOT / "scripts" / "validate-kustomize.sh"
+TRUFFLEHOG_PRE_PUSH_SCRIPT = REPO_ROOT / "scripts" / "run-trufflehog-pre-push.sh"
 
 
 def _run_script(
@@ -219,6 +220,118 @@ class SharedValidatorTests(unittest.TestCase):
             )
             result = _run_script(VALIDATE_KUSTOMIZE_SCRIPT, cwd=root)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class TruffleHogPrePushTests(unittest.TestCase):
+    @staticmethod
+    def _clean_git_env() -> dict[str, str]:
+        return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+    def _git(self, repo: Path, *args: str) -> str:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=self._clean_git_env(),
+        )
+        return proc.stdout.strip()
+
+    def _init_repo(self, path: Path) -> None:
+        path.mkdir(parents=True, exist_ok=True)
+        self._git(path, "init", "-b", "main")
+        self._git(path, "config", "user.name", "Test User")
+        self._git(path, "config", "user.email", "test@example.com")
+
+    def _make_stub_trufflehog(self, root: Path) -> tuple[Path, Path]:
+        args_file = root / "trufflehog-args.txt"
+        stub = root / "fake-trufflehog.sh"
+        stub.write_text(
+            f"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > {args_file!s}\n",
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+        return stub, args_file
+
+    def test_scans_all_commits_since_upstream_merge_base(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            origin = root / "origin.git"
+            origin.mkdir()
+            self._git(origin, "init", "--bare", "-b", "main")
+
+            repo = root / "repo"
+            self._init_repo(repo)
+            self._git(repo, "remote", "add", "origin", str(origin))
+
+            (repo / "file.txt").write_text("base\n", encoding="utf-8")
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-m", "chore: base")
+            base_sha = self._git(repo, "rev-parse", "HEAD")
+            self._git(repo, "push", "-u", "origin", "main")
+
+            (repo / "file.txt").write_text("commit 2\n", encoding="utf-8")
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-m", "feat: second")
+
+            (repo / "file.txt").write_text("commit 3\n", encoding="utf-8")
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-m", "feat: third")
+
+            stub, args_file = self._make_stub_trufflehog(root)
+            env = self._clean_git_env()
+            env["TRUFFLEHOG_BIN"] = str(stub)
+            result = _run_script(TRUFFLEHOG_PRE_PUSH_SCRIPT, cwd=repo, env=env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(
+                args_file.read_text(encoding="utf-8").splitlines(),
+                ["git", "file://.", "--since-commit", base_sha, "--fail"],
+            )
+
+    def test_falls_back_to_head_parent_when_no_upstream(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            self._init_repo(repo)
+
+            (repo / "file.txt").write_text("first\n", encoding="utf-8")
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-m", "chore: first")
+            first_sha = self._git(repo, "rev-parse", "HEAD")
+
+            (repo / "file.txt").write_text("second\n", encoding="utf-8")
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-m", "feat: second")
+
+            stub, args_file = self._make_stub_trufflehog(root)
+            env = self._clean_git_env()
+            env["TRUFFLEHOG_BIN"] = str(stub)
+            result = _run_script(TRUFFLEHOG_PRE_PUSH_SCRIPT, cwd=repo, env=env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(
+                args_file.read_text(encoding="utf-8").splitlines(),
+                ["git", "file://.", "--since-commit", first_sha, "--fail"],
+            )
+
+    def test_falls_back_to_full_scan_in_single_commit_repo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            self._init_repo(repo)
+
+            (repo / "file.txt").write_text("only\n", encoding="utf-8")
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-m", "chore: initial")
+
+            stub, args_file = self._make_stub_trufflehog(root)
+            env = self._clean_git_env()
+            env["TRUFFLEHOG_BIN"] = str(stub)
+            result = _run_script(TRUFFLEHOG_PRE_PUSH_SCRIPT, cwd=repo, env=env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(
+                args_file.read_text(encoding="utf-8").splitlines(),
+                ["git", "file://.", "--fail"],
+            )
 
 
 if __name__ == "__main__":

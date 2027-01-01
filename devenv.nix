@@ -113,7 +113,7 @@ in
     trufflehog = {
       enable = true;
       name = "TruffleHog";
-      entry = "${pkgs.trufflehog}/bin/trufflehog git file://. --since-commit HEAD~1 --fail";
+      entry = "env TRUFFLEHOG_BIN=${pkgs.trufflehog}/bin/trufflehog scripts/run-trufflehog-pre-push.sh";
       pass_filenames = false;
       stages = [ "pre-push" ];
     };
