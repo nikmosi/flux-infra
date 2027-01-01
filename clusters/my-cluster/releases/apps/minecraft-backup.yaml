@@ -120,6 +120,12 @@ spec:
                 runAsNonRoot: true
                 runAsUser: 1001
                 runAsGroup: 1001
+              env:
+                - name: RCON_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: minecraft-secrets
+                      key: rcon-password
               resources:
                 requests:
                   cpu: 50m
@@ -139,6 +145,12 @@ spec:
                   RETAIN_SNAPSHOTS=6
                   RETAIN_BACKUPS=42
 
+                  rcon_exec() {
+                    printf '%s\n' "$${RCON_PASSWORD}" | \
+                      kubectl exec -i -n "$${NAMESPACE}" "$${POD}" -c minecraft -- \
+                      sh -c 'IFS= read -r pw && RCON_PASSWORD="$${pw}" exec rcon-cli "$@"' -- "$@"
+                  }
+
                   echo "==> 1. Checking if Minecraft server pod is Running..."
                   PHASE=$$(kubectl get pod "$${POD}" -n "$${NAMESPACE}" -o jsonpath='{.status.phase}' 2>/dev/null || echo "Unknown")
                   if [ "$${PHASE}" != "Running" ]; then
@@ -147,12 +159,12 @@ spec:
                   fi
 
                   echo "==> 2. Disabling automatic saving and flushing chunks to disk via RCON..."
-                  kubectl exec -n "$${NAMESPACE}" "$${POD}" -c minecraft -- rcon-cli save-off
+                  rcon_exec save-off
 
                   # Trap ensures save-on is always re-enabled even if flush or snapshot fails
-                  trap 'echo "==> [TRAP] Ensuring automatic saving is re-enabled..."; kubectl exec -n "$${NAMESPACE}" "$${POD}" -c minecraft -- rcon-cli save-on || true' EXIT
+                  trap 'echo "==> [TRAP] Ensuring automatic saving is re-enabled..."; rcon_exec save-on || true' EXIT
 
-                  kubectl exec -n "$${NAMESPACE}" "$${POD}" -c minecraft -- rcon-cli "save-all flush"
+                  rcon_exec "save-all flush"
 
                   echo "==> 3. Getting Longhorn volume name for minecraft-data PVC..."
                   VOL=$$(kubectl get pvc -n "$${NAMESPACE}" minecraft-data -o jsonpath='{.spec.volumeName}')
@@ -183,7 +195,7 @@ spec:
                     --timeout=120s
 
                   echo "==> 5. Snapshot is readyToUse. Re-enabling autosave..."
-                  kubectl exec -n "$${NAMESPACE}" "$${POD}" -c minecraft -- rcon-cli save-on
+                  rcon_exec save-on
                   trap - EXIT
 
                   echo "==> 6. Pruning old local snapshots (retaining last $${RETAIN_SNAPSHOTS})..."

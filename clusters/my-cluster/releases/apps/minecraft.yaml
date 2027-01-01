@@ -164,6 +164,15 @@ spec:
               value: "true"
             - name: RCON_PORT
               value: "25575"
+            - name: RCON_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: minecraft-secrets
+                  key: rcon-password
+            # ONLINE_MODE=FALSE decision: required for existing offline v3 UUID players in whitelist.json
+            # and non-Mojang clients; accepted risk is username spoofing of whitelisted accounts.
+            # Compensating controls: ENABLE_WHITELIST + ENFORCE_WHITELIST, required Forge mod pack,
+            # unexposed RCON port 25575 (SOPS-managed password), and daily Longhorn/S3 backups.
             - name: ONLINE_MODE
               value: "FALSE"
             - name: ENABLE_WHITELIST
