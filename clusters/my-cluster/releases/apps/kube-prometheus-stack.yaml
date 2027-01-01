@@ -141,15 +141,7 @@ spec:
             key: client-secret
 
       ingress:
-        enabled: true
-        ingressClassName: traefik
-        hosts:
-          - grafana.xinfra.ru
-        path: /
-        tls:
-          - hosts:
-              - grafana.xinfra.ru
-            secretName: wildcard-xinfra-ru-tls
+        enabled: false
 
       persistence:
         enabled: true
