@@ -5,6 +5,10 @@ metadata:
   name: plane
   namespace: apps-plane
 spec:
+  dependsOn:
+    # RabbitMQ is a RabbitmqCluster CR (not a HelmRelease), ordered via Kustomization/rabbitmq-operators -> apps
+    - name: cnpg
+      namespace: database
   interval: 10m
   chart:
     spec:
@@ -31,8 +35,63 @@ spec:
                     python manage.py wait_for_db
                     python manage.py wait_for_migrations
                     exec celery -A plane worker -l info --concurrency=2
+          - target:
+              kind: StatefulSet
+              name: plane-redis-wl
+            patch: |
+              - op: add
+                path: /spec/template/spec/containers/0/resources
+                value:
+                  requests:
+                    cpu: 50m
+                    memory: 64Mi
+                  limits:
+                    cpu: 250m
+                    memory: 256Mi
   values:
     planeVersion: v1.5.1
+
+    api:
+      cpuRequest: 100m
+      memoryRequest: 256Mi
+      cpuLimit: 1000m
+      memoryLimit: 1Gi
+
+    worker:
+      cpuRequest: 100m
+      memoryRequest: 256Mi
+      cpuLimit: 1000m
+      memoryLimit: 1Gi
+
+    beatworker:
+      cpuRequest: 50m
+      memoryRequest: 128Mi
+      cpuLimit: 500m
+      memoryLimit: 512Mi
+
+    web:
+      cpuRequest: 50m
+      memoryRequest: 128Mi
+      cpuLimit: 500m
+      memoryLimit: 512Mi
+
+    space:
+      cpuRequest: 50m
+      memoryRequest: 128Mi
+      cpuLimit: 500m
+      memoryLimit: 512Mi
+
+    admin:
+      cpuRequest: 50m
+      memoryRequest: 128Mi
+      cpuLimit: 500m
+      memoryLimit: 512Mi
+
+    live:
+      cpuRequest: 50m
+      memoryRequest: 128Mi
+      cpuLimit: 500m
+      memoryLimit: 512Mi
 
     ingress:
       enabled: true

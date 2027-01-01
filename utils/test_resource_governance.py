@@ -65,6 +65,45 @@ class ResourceGovernanceTests(unittest.TestCase):
         self._assert_has_cpu_and_memory(immich["spec"].get("resources"), "immich-postgres")
         self.assertEqual(immich["spec"].get("backup", {}).get("retentionPolicy"), "30d")
 
+    def test_plane_resources_and_depends_on(self) -> None:
+        doc = _load_doc(APPS_DIR / "plane.yaml", "HelmRelease", "plane")
+        spec = doc["spec"]
+
+        depends_on = spec.get("dependsOn")
+        self.assertIsInstance(depends_on, list, "plane must declare spec.dependsOn")
+        self.assertIn({"name": "cnpg", "namespace": "database"}, depends_on)
+
+        values = spec["values"]
+        for component in ("api", "worker", "beatworker", "web", "space", "admin", "live"):
+            comp = values.get(component)
+            self.assertIsInstance(comp, dict, f"plane.{component}: missing component config")
+            self.assertNotIn(
+                "resources",
+                comp,
+                f"plane.{component}: plane-ce uses flat cpu/memory keys, not nested resources",
+            )
+            for key in ("cpuRequest", "memoryRequest", "cpuLimit", "memoryLimit"):
+                self.assertTrue(comp.get(key), f"plane.{component}: missing {key}")
+
+        patches = [
+            patch
+            for renderer in spec.get("postRenderers", [])
+            for patch in renderer.get("kustomize", {}).get("patches", [])
+        ]
+        redis_patches = [
+            patch
+            for patch in patches
+            if patch.get("target", {}).get("kind") == "StatefulSet"
+            and patch.get("target", {}).get("name") == "plane-redis-wl"
+        ]
+        self.assertEqual(len(redis_patches), 1, "plane must patch resources onto plane-redis-wl")
+        ops = yaml.safe_load(redis_patches[0]["patch"])
+        resource_ops = [
+            op for op in ops if op.get("path") == "/spec/template/spec/containers/0/resources"
+        ]
+        self.assertEqual(len(resource_ops), 1, "plane-redis-wl patch must set container resources")
+        self._assert_has_cpu_and_memory(resource_ops[0].get("value"), "plane.redis")
+
 
 if __name__ == "__main__":
     unittest.main()
