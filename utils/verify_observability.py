@@ -76,20 +76,52 @@ def _collect_all_exprs(panels: list[dict[str, Any]]) -> str:
     return " ".join(exprs)
 
 
+def _is_strict_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _parse_grid_pos(
+    panel: dict[str, Any],
+    label: str,
+    errors: list[str],
+) -> tuple[int, int, int, int] | None:
+    if "gridPos" not in panel:
+        return None
+    grid = panel["gridPos"]
+    if not isinstance(grid, dict):
+        errors.append(
+            f"{label}: panel '{panel.get('title')}' (id={panel.get('id')}) "
+            f"has invalid gridPos={grid!r} (expected object)"
+        )
+        return None
+
+    coords: dict[str, int] = {}
+    invalid = False
+    for axis in ("x", "y", "w", "h"):
+        value = grid.get(axis, 0)
+        if not _is_strict_int(value):
+            errors.append(
+                f"{label}: panel '{panel.get('title')}' (id={panel.get('id')}) "
+                f"has invalid gridPos.{axis}={value!r} (expected integer)"
+            )
+            invalid = True
+        else:
+            coords[axis] = value
+    if invalid:
+        return None
+    return (coords["x"], coords["y"], coords["w"], coords["h"])
+
+
 def _check_grid_overlaps(panels: list[dict[str, Any]], label: str, errors: list[str]) -> None:
     non_row = [p for p in panels if p.get("type") != "row"]
-    for i, p1 in enumerate(non_row):
-        g1 = p1.get("gridPos")
-        if not isinstance(g1, dict):
-            continue
-        x1, y1 = int(g1.get("x", 0)), int(g1.get("y", 0))
-        w1, h1 = int(g1.get("w", 0)), int(g1.get("h", 0))
-        for p2 in non_row[i + 1 :]:
-            g2 = p2.get("gridPos")
-            if not isinstance(g2, dict):
-                continue
-            x2, y2 = int(g2.get("x", 0)), int(g2.get("y", 0))
-            w2, h2 = int(g2.get("w", 0)), int(g2.get("h", 0))
+    parsed: list[tuple[dict[str, Any], dict[str, Any], tuple[int, int, int, int]]] = []
+    for panel in non_row:
+        coords = _parse_grid_pos(panel, label, errors)
+        if coords is not None:
+            parsed.append((panel, panel["gridPos"], coords))
+
+    for i, (p1, g1, (x1, y1, w1, h1)) in enumerate(parsed):
+        for p2, g2, (x2, y2, w2, h2) in parsed[i + 1 :]:
             overlap = not (x1 + w1 <= x2 or x2 + w2 <= x1 or y1 + h1 <= y2 or y2 + h2 <= y1)
             if overlap:
                 errors.append(
@@ -213,11 +245,12 @@ def _check_longhorn_dashboard(
     for panel in top_panels:
         if panel.get("type") == "stat":
             grid = panel.get("gridPos")
-            if isinstance(grid, dict) and int(grid.get("y", 100)) < 5:
-                height = int(grid.get("h", 0))
-                if height > 4:
+            if isinstance(grid, dict):
+                y_val = grid.get("y", 100)
+                h_val = grid.get("h", 0)
+                if _is_strict_int(y_val) and _is_strict_int(h_val) and y_val < 5 and h_val > 4:
                     errors.append(
-                        f"{label}: top KPI stat panel '{panel.get('title')}' too tall (h={height})"
+                        f"{label}: top KPI stat panel '{panel.get('title')}' too tall (h={h_val})"
                     )
 
 

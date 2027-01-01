@@ -417,7 +417,7 @@ def extract_server_mods(
     entries_to_extract: list[ArchiveEntry],
     clean: bool = False,
 ) -> bool:
-    """Extract server mods from 7z archive directly into target directory."""
+    """Extract server mods from 7z archive into target directory."""
     if not entries_to_extract:
         print(
             "Error: No server mods to extract; skipping clean and extraction.",
@@ -425,25 +425,37 @@ def extract_server_mods(
         )
         return False
 
-    if clean and target_dir.exists():
-        shutil.rmtree(target_dir)
+    stage_dir: Path | None = None
+    if clean:
+        target_dir.parent.mkdir(parents=True, exist_ok=True)
+        stage_dir = Path(
+            tempfile.mkdtemp(
+                prefix=f".{target_dir.name}.",
+                suffix=".tmp",
+                dir=target_dir.parent,
+            )
+        )
+        os.chmod(stage_dir, 0o755)
+        extract_dir = stage_dir
+    else:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        extract_dir = target_dir
 
-    target_dir.mkdir(parents=True, exist_ok=True)
-
-    with tempfile.NamedTemporaryFile(
-        "w", prefix="extract_list_", suffix=".txt", delete=False
-    ) as list_file:
-        for entry in entries_to_extract:
-            list_file.write(f"{entry.path}\n")
-        list_file_path = list_file.name
-
+    list_file_path: str | None = None
     try:
-        # 7z e extracts all files into target_dir flatly without directory hierarchy
+        with tempfile.NamedTemporaryFile(
+            "w", prefix="extract_list_", suffix=".txt", delete=False
+        ) as list_file:
+            for entry in entries_to_extract:
+                list_file.write(f"{entry.path}\n")
+            list_file_path = list_file.name
+
+        # 7z e extracts all files into extract_dir flatly without directory hierarchy
         cmd = [
             seven_z,
             "e",
             "-y",
-            f"-o{target_dir}",
+            f"-o{extract_dir}",
             str(archive_path),
             f"@{list_file_path}",
         ]
@@ -455,6 +467,28 @@ def extract_server_mods(
             print(f"Error during 7z extraction: {res.stderr}", file=sys.stderr)
             return False
 
+        if stage_dir is not None:
+            backup_dir: Path | None = None
+            if target_dir.exists() or target_dir.is_symlink():
+                backup_dir = Path(
+                    tempfile.mkdtemp(
+                        prefix=f".{target_dir.name}.bak.",
+                        dir=target_dir.parent,
+                    )
+                )
+                if target_dir.is_symlink() or not target_dir.is_dir():
+                    backup_dir.rmdir()
+                os.rename(target_dir, backup_dir)
+            try:
+                os.rename(stage_dir, target_dir)
+            except BaseException:
+                if backup_dir is not None and backup_dir.exists():
+                    os.rename(backup_dir, target_dir)
+                raise
+            stage_dir = None
+            if backup_dir is not None:
+                shutil.rmtree(backup_dir)
+
         msg = (
             f"Extraction completed in {elapsed:.1f}s: "
             f"{len(entries_to_extract)} files extracted to {target_dir}"
@@ -462,8 +496,10 @@ def extract_server_mods(
         print(msg)
         return True
     finally:
-        if os.path.exists(list_file_path):
+        if list_file_path is not None and os.path.exists(list_file_path):
             os.remove(list_file_path)
+        if stage_dir is not None and stage_dir.exists():
+            shutil.rmtree(stage_dir, ignore_errors=True)
 
 
 def patch_mod_incompatibilities(target_dir: Path) -> None:
@@ -522,19 +558,55 @@ def patch_connectivity_config(target_dir: Path) -> None:
         if cfg.is_file():
             try:
                 data = json.loads(cfg.read_text(encoding="utf-8"))
-                malformed = data.get("malformedtraffic", {})
+                if not isinstance(data, dict):
+                    raise ValueError("connectivity config root must be a JSON object")
+
+                raw_malformed = data.get("malformedtraffic")
+                if raw_malformed is None:
+                    malformed: dict[str, object] = {}
+                elif isinstance(raw_malformed, dict):
+                    malformed = raw_malformed
+                else:
+                    raise ValueError("malformedtraffic must be a JSON object or null")
+
                 changed = False
                 if malformed.get("enabled") is not False:
                     malformed["enabled"] = False
                     changed = True
-                whitelist = set(malformed.get("proxywhitelist", []))
+
+                raw_whitelist = malformed.get("proxywhitelist")
+                if raw_whitelist is None:
+                    whitelist: set[object] = set()
+                elif isinstance(raw_whitelist, list):
+                    whitelist = set(raw_whitelist)
+                else:
+                    raise ValueError("malformedtraffic.proxywhitelist must be a JSON list or null")
+
                 loopbacks = {"127.0.0.1", "::1", "0:0:0:0:0:0:0:1"}
-                if not loopbacks.issubset(whitelist):
-                    malformed["proxywhitelist"] = list(whitelist | loopbacks)
+                sorted_whitelist = sorted(whitelist | loopbacks, key=str)
+                if raw_whitelist != sorted_whitelist:
+                    malformed["proxywhitelist"] = sorted_whitelist
                     changed = True
+
                 if changed:
                     data["malformedtraffic"] = malformed
-                    cfg.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                    payload = json.dumps(data, indent=2, sort_keys=True) + "\n"
+                    fd, tmp_name = tempfile.mkstemp(
+                        prefix=f".{cfg.name}.",
+                        suffix=".tmp",
+                        dir=cfg.parent,
+                    )
+                    tmp_path = Path(tmp_name)
+                    try:
+                        with os.fdopen(fd, "w", encoding="utf-8") as f:
+                            f.write(payload)
+                            f.flush()
+                            os.fsync(f.fileno())
+                        os.chmod(tmp_path, 0o644)
+                        os.replace(tmp_path, cfg)
+                    except BaseException:
+                        tmp_path.unlink(missing_ok=True)
+                        raise
                     print(
                         f"  [OK] Patched {cfg.name}: disabled malformed traffic check"
                     )

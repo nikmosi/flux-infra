@@ -140,6 +140,72 @@ class VerifyObservabilityTests(unittest.TestCase):
             self.assertTrue(any("duplicate panel IDs" in e for e in errors), errors)
             self.assertTrue(any("grid overlap" in e for e in errors), errors)
 
+    def test_catches_null_and_non_integer_grid_pos_without_type_error(self) -> None:
+        cases = (
+            ("null_coord", {"x": None, "y": 0, "w": 12, "h": 4}),
+            ("string_coord", {"x": 0, "y": "bad", "w": 12, "h": 4}),
+            ("bool_coord", {"x": 0, "y": 0, "w": True, "h": 4}),
+            ("float_coord", {"x": 0, "y": 0, "w": 12, "h": 1.5}),
+            ("null_grid_pos", None),
+        )
+        for case_name, grid_pos in cases:
+            with self.subTest(case=case_name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                panels = [
+                    {
+                        "id": 1,
+                        "type": "stat",
+                        "title": "Bad Grid Panel",
+                        "gridPos": grid_pos,
+                    },
+                    {
+                        "id": 2,
+                        "type": "stat",
+                        "title": "Good Panel",
+                        "gridPos": {"x": 0, "y": 0, "w": 12, "h": 4},
+                    },
+                ]
+                _write_yaml(
+                    root / "clusters/apps/dash.yaml",
+                    _valid_dashboard_cm(panels=panels),
+                )
+                _write_yaml(root / "clusters/apps/alerts.yaml", _valid_prometheus_rule())
+                errors = verify_observability(root)
+                self.assertTrue(
+                    any("Bad Grid Panel" in e and "gridPos" in e for e in errors),
+                    errors,
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            longhorn_dashboard: dict[str, Any] = {
+                "title": "Longhorn",
+                "graphTooltip": 1,
+                "refresh": "30s",
+                "panels": [
+                    {
+                        "id": 1,
+                        "type": "stat",
+                        "title": "Bad Longhorn Stat",
+                        "gridPos": {"x": 0, "y": None, "w": 4, "h": None},
+                    }
+                ],
+            }
+            _write_yaml(
+                root / "clusters/apps/longhorn.yaml",
+                _valid_dashboard_cm(
+                    "longhorn-grafana-dashboard",
+                    dashboard=longhorn_dashboard,
+                    filename="longhorn.json",
+                ),
+            )
+            _write_yaml(root / "clusters/apps/alerts.yaml", _valid_prometheus_rule())
+            errors = verify_observability(root)
+            self.assertTrue(
+                any("Bad Longhorn Stat" in e and "gridPos" in e for e in errors),
+                errors,
+            )
+
     def test_catches_grafana_scenes_table_crash_patterns(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
