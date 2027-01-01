@@ -11,7 +11,7 @@ find_plain_yaml_files() {
     ! -name '*.enc.yaml' ! -name '*.enc.yml' -print0 | sort -z
 }
 
-# 1. Build and validate local Flux Kustomizations (flux build kustomization equivalent)
+# Build and validate local Flux Kustomizations (flux build kustomization equivalent)
 flux_kustomizations=0
 while IFS= read -r -d "" file; do
   kustomization_rows="$(
