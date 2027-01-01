@@ -114,19 +114,20 @@ def _parse_grid_pos(
 
 def _check_grid_overlaps(panels: list[dict[str, Any]], label: str, errors: list[str]) -> None:
     non_row = [p for p in panels if p.get("type") != "row"]
-    parsed: list[tuple[dict[str, Any], dict[str, Any], tuple[int, int, int, int]]] = []
+    parsed: list[tuple[dict[str, Any], tuple[int, int, int, int]]] = []
     for panel in non_row:
         coords = _parse_grid_pos(panel, label, errors)
         if coords is not None:
-            parsed.append((panel, panel["gridPos"], coords))
+            parsed.append((panel, coords))
 
-    for i, (p1, g1, (x1, y1, w1, h1)) in enumerate(parsed):
-        for p2, g2, (x2, y2, w2, h2) in parsed[i + 1 :]:
+    for i, (p1, (x1, y1, w1, h1)) in enumerate(parsed):
+        for p2, (x2, y2, w2, h2) in parsed[i + 1 :]:
             overlap = not (x1 + w1 <= x2 or x2 + w2 <= x1 or y1 + h1 <= y2 or y2 + h2 <= y1)
             if overlap:
                 errors.append(
-                    f"{label}: grid overlap between '{p1.get('title')}' (id={p1.get('id')}, {g1}) "
-                    f"and '{p2.get('title')}' (id={p2.get('id')}, {g2})"
+                    f"{label}: grid overlap between '{p1.get('title')}' "
+                    f"(id={p1.get('id')}, {p1['gridPos']}) "
+                    f"and '{p2.get('title')}' (id={p2.get('id')}, {p2['gridPos']})"
                 )
 
 

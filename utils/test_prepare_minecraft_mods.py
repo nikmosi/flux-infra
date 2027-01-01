@@ -582,6 +582,133 @@ class ExtractServerModsTests(unittest.TestCase):
             self.assertEqual((target / "existing.jar").read_bytes(), b"keep")
             self.assertEqual([p.name for p in parent.iterdir()], ["mods"])
 
+    def test_clean_mode_replaces_symlink_and_file_targets(self) -> None:
+        entry = MOD.ArchiveEntry(path="mods/new.jar", filename="new.jar", size=10, is_dir=False)
+
+        def ok_extract(
+            cmd: list[str], **_kwargs: object
+        ) -> subprocess.CompletedProcess[str]:
+            out_flag = next(arg for arg in cmd if arg.startswith("-o"))
+            (Path(out_flag[2:]) / "new.jar").write_bytes(b"new")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        for case in ("symlink_to_dir", "broken_symlink", "regular_file"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                parent = Path(tmp)
+                target = parent / "mods"
+                external: Path | None = None
+                if case == "symlink_to_dir":
+                    external = parent / "real_mods"
+                    external.mkdir()
+                    (external / "keep.jar").write_bytes(b"keep")
+                    target.symlink_to(external)
+                elif case == "broken_symlink":
+                    target.symlink_to(parent / "does_not_exist")
+                else:
+                    target.write_bytes(b"old")
+
+                with patch.object(MOD.subprocess, "run", side_effect=ok_extract):
+                    ok = MOD.extract_server_mods(
+                        seven_z="7z",
+                        archive_path=parent / "mods.7z",
+                        target_dir=target,
+                        entries_to_extract=[entry],
+                        clean=True,
+                    )
+
+                self.assertTrue(ok)
+                self.assertFalse(target.is_symlink())
+                self.assertTrue(target.is_dir())
+                self.assertEqual([p.name for p in target.iterdir()], ["new.jar"])
+                expected_names = ["mods", "real_mods"] if external is not None else ["mods"]
+                self.assertEqual(sorted(p.name for p in parent.iterdir()), expected_names)
+                if external is not None:
+                    self.assertEqual((external / "keep.jar").read_bytes(), b"keep")
+
+    def test_clean_mode_restores_broken_symlink_if_swap_rename_fails(self) -> None:
+        entry = MOD.ArchiveEntry(path="mods/new.jar", filename="new.jar", size=10, is_dir=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            missing = parent / "does_not_exist"
+            target = parent / "mods"
+            target.symlink_to(missing)
+            real_rename = MOD.os.rename
+            rename_calls = 0
+
+            def ok_extract(
+                cmd: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
+                out_flag = next(arg for arg in cmd if arg.startswith("-o"))
+                (Path(out_flag[2:]) / "new.jar").write_bytes(b"new")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            def fail_second_rename(src: str | Path, dst: str | Path) -> None:
+                nonlocal rename_calls
+                rename_calls += 1
+                if rename_calls == 2:
+                    raise OSError("swap failed")
+                real_rename(src, dst)
+
+            with (
+                patch.object(MOD.subprocess, "run", side_effect=ok_extract),
+                patch.object(MOD.os, "rename", side_effect=fail_second_rename),
+                self.assertRaisesRegex(OSError, "swap failed"),
+            ):
+                MOD.extract_server_mods(
+                    seven_z="7z",
+                    archive_path=parent / "mods.7z",
+                    target_dir=target,
+                    entries_to_extract=[entry],
+                    clean=True,
+                )
+
+            self.assertTrue(target.is_symlink())
+            self.assertEqual(target.readlink(), missing)
+            self.assertEqual([p.name for p in parent.iterdir()], ["mods"])
+
+    def test_clean_mode_cleans_up_backup_dir_if_target_rename_fails(self) -> None:
+        entry = MOD.ArchiveEntry(path="mods/new.jar", filename="new.jar", size=10, is_dir=False)
+
+        def ok_extract(
+            cmd: list[str], **_kwargs: object
+        ) -> subprocess.CompletedProcess[str]:
+            out_flag = next(arg for arg in cmd if arg.startswith("-o"))
+            (Path(out_flag[2:]) / "new.jar").write_bytes(b"new")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        for case in ("directory", "symlink"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                parent = Path(tmp)
+                target = parent / "mods"
+                if case == "directory":
+                    target.mkdir()
+                    (target / "existing.jar").write_bytes(b"keep")
+                    expected_parent = ["mods"]
+                else:
+                    real_dir = parent / "real_mods"
+                    real_dir.mkdir()
+                    target.symlink_to(real_dir)
+                    expected_parent = ["mods", "real_mods"]
+
+                with (
+                    patch.object(MOD.subprocess, "run", side_effect=ok_extract),
+                    patch.object(MOD.os, "rename", side_effect=OSError("rename failed")),
+                    self.assertRaisesRegex(OSError, "rename failed"),
+                ):
+                    MOD.extract_server_mods(
+                        seven_z="7z",
+                        archive_path=parent / "mods.7z",
+                        target_dir=target,
+                        entries_to_extract=[entry],
+                        clean=True,
+                    )
+
+                self.assertEqual(sorted(p.name for p in parent.iterdir()), expected_parent)
+                if case == "directory":
+                    self.assertEqual((target / "existing.jar").read_bytes(), b"keep")
+                else:
+                    self.assertTrue(target.is_symlink())
+
 
 class PatchModIncompatibilitiesTests(unittest.TestCase):
     @staticmethod
@@ -775,6 +902,69 @@ class PatchConnectivityConfigTests(unittest.TestCase):
 
                 self.assertIn("[WARN]", stderr.getvalue())
                 self.assertEqual(cfg.read_text(encoding="utf-8"), raw)
+
+    def test_warns_and_preserves_file_on_unhashable_whitelist_entries(self) -> None:
+        cases = (
+            ("dict_entry", json.dumps({"malformedtraffic": {"proxywhitelist": [{"bad": 1}]}})),
+            ("list_entry", json.dumps({"malformedtraffic": {"proxywhitelist": [["bad"]]}})),
+        )
+        for case_name, raw in cases:
+            with self.subTest(case=case_name), tempfile.TemporaryDirectory() as tmp:
+                cfg = Path(tmp) / "connectivity.json"
+                cfg.write_text(raw, encoding="utf-8")
+
+                with redirect_stderr(io.StringIO()) as stderr:
+                    MOD.patch_connectivity_config(Path(tmp))
+
+                msg = stderr.getvalue()
+                self.assertIn("[WARN]", msg)
+                self.assertIn("proxywhitelist", msg)
+                self.assertNotIn("unhashable", msg)
+                self.assertEqual(cfg.read_text(encoding="utf-8"), raw)
+
+    def test_preserves_distinct_int_and_bool_whitelist_entries_idempotently(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "connectivity.json"
+            cfg.write_text(
+                json.dumps(
+                    {
+                        "malformedtraffic": {
+                            "enabled": True,
+                            "proxywhitelist": [1, True, 0, False, 1, True],
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with redirect_stdout(io.StringIO()):
+                MOD.patch_connectivity_config(Path(tmp))
+
+            patched = json.loads(cfg.read_text(encoding="utf-8"))
+            whitelist = patched["malformedtraffic"]["proxywhitelist"]
+            typed_entries = [(type(item), item) for item in whitelist]
+            self.assertEqual(len(typed_entries), 7)
+            self.assertEqual(
+                set(typed_entries),
+                {
+                    (int, 0),
+                    (int, 1),
+                    (bool, False),
+                    (bool, True),
+                    (str, "0:0:0:0:0:0:0:1"),
+                    (str, "127.0.0.1"),
+                    (str, "::1"),
+                },
+            )
+
+            with (
+                patch.object(MOD.os, "replace") as replace_mock,
+                redirect_stdout(io.StringIO()) as stdout,
+            ):
+                MOD.patch_connectivity_config(Path(tmp))
+
+            replace_mock.assert_not_called()
+            self.assertEqual(stdout.getvalue(), "")
 
     def test_atomic_write_cleans_up_temp_file_on_replace_failure(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
