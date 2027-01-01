@@ -24,7 +24,7 @@ spec:
     source: "https://git.xinfra.ru/api/v1"
     defaults:
       exclude:
-        - "^(flux-infra|apps-charts)(-archive)?$"
+        - "^(flux-infra|flux-private|apps-charts)(-archive)?$"
     podSecurityContext:
       runAsNonRoot: true
       runAsUser: 1000
