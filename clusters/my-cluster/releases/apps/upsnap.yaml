@@ -122,6 +122,11 @@ data:
       server_name _;
       server_tokens off;
 
+      location = /healthz {
+        access_log off;
+        return 200 "ok\n";
+      }
+
       location / {
         proxy_pass http://${NODE_IP}:8090;
         proxy_http_version 1.1;
@@ -137,16 +142,15 @@ data:
     }
 ---
 apiVersion: apps/v1
-kind: Deployment
+kind: DaemonSet
 metadata:
   name: upsnap-proxy
   namespace: apps-upsnap
   labels:
     app.kubernetes.io/name: upsnap-proxy
   annotations:
-    kube-score/ignore: "pod-networkpolicy,container-ephemeral-storage-request-and-limit,container-image-pull-policy,pod-probes-identical,container-security-context-user-group-id"
+    kube-score/ignore: "pod-networkpolicy,container-ephemeral-storage-request-and-limit,container-image-pull-policy,container-security-context-user-group-id"
 spec:
-  replicas: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: upsnap-proxy
@@ -155,15 +159,8 @@ spec:
       labels:
         app.kubernetes.io/name: upsnap-proxy
       annotations:
-        kube-score/ignore: "pod-networkpolicy,container-ephemeral-storage-request-and-limit,container-image-pull-policy,pod-probes-identical,container-security-context-user-group-id"
+        kube-score/ignore: "pod-networkpolicy,container-ephemeral-storage-request-and-limit,container-image-pull-policy,container-security-context-user-group-id"
     spec:
-      affinity:
-        podAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            - labelSelector:
-                matchLabels:
-                  app.kubernetes.io/name: upsnap
-              topologyKey: kubernetes.io/hostname
       securityContext:
         runAsNonRoot: true
         runAsUser: 101
@@ -197,7 +194,7 @@ spec:
               protocol: TCP
           livenessProbe:
             httpGet:
-              path: /api/health
+              path: /healthz
               port: 8080
             initialDelaySeconds: 5
             periodSeconds: 15
