@@ -7,13 +7,8 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-import yaml
+from manifest_test_helpers import APPS_DIR, OPERATORS_DIR, REPO_ROOT, load_doc, load_docs
 
-from manifest_test_helpers import load_doc
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-CLUSTER_ROOT = REPO_ROOT / "clusters" / "my-cluster"
-APPS_DIR = CLUSTER_ROOT / "releases" / "apps"
 PRUNE_ANNOTATION = "kustomize.toolkit.fluxcd.io/prune"
 
 
@@ -22,8 +17,8 @@ def _load_apps_docs() -> list[tuple[Path, dict[str, Any]]]:
     for path in sorted(APPS_DIR.rglob("*.yaml")):
         if path.name.endswith(".enc.yaml") or "patches" in path.parts or "templates" in path.parts:
             continue
-        for doc in yaml.safe_load_all(path.read_text(encoding="utf-8")):
-            if isinstance(doc, dict) and "kind" in doc:
+        for doc in load_docs(path):
+            if "kind" in doc:
                 results.append((path, doc))
     return results
 
@@ -88,7 +83,7 @@ class StorageProtectionTests(unittest.TestCase):
         wal_storage_class = (spec.get("walStorage") or {}).get("storageClass")
 
         longhorn_hr = load_doc(
-            CLUSTER_ROOT / "releases" / "operators" / "longhorn.yaml",
+            OPERATORS_DIR / "longhorn.yaml",
             "HelmRelease",
             "longhorn",
         )

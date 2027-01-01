@@ -3,17 +3,13 @@
 
 from __future__ import annotations
 
-import functools
 import re
-import subprocess
 import unittest
 from pathlib import Path
 from typing import Any
 
-import yaml
+from manifest_test_helpers import CLUSTER_ROOT, REPO_ROOT, load_docs, render_kustomize
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-CLUSTER_ROOT = REPO_ROOT / "clusters" / "my-cluster"
 STAGES_FILE = CLUSTER_ROOT / "kustomizations" / "stages.yaml"
 
 TRAEFIK_CR_KINDS = {"Middleware", "TLSOption", "IngressRoute"}
@@ -63,9 +59,8 @@ def _parse_go_duration_seconds(raw: str) -> int:
 def _load_stages() -> dict[str, dict[str, Any]]:
     docs = [
         doc
-        for doc in yaml.safe_load_all(STAGES_FILE.read_text(encoding="utf-8"))
-        if isinstance(doc, dict)
-        and doc.get("kind") == "Kustomization"
+        for doc in load_docs(STAGES_FILE)
+        if doc.get("kind") == "Kustomization"
         and str(doc.get("apiVersion", "")).startswith("kustomize.toolkit.fluxcd.io/")
     ]
     return {str(doc["metadata"]["name"]): doc for doc in docs}
@@ -86,22 +81,6 @@ def _helm_releases(docs: tuple[dict[str, Any], ...]) -> dict[tuple[str, str], di
         for doc in docs
         if doc.get("kind") == "HelmRelease"
     }
-
-
-@functools.cache
-def _render_kustomize(directory: Path) -> tuple[dict[str, Any], ...]:
-    result = subprocess.run(
-        ["kustomize", "build", str(directory)],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0:
-        raise AssertionError(f"kustomize build {directory} failed:\n{result.stderr}")
-    return tuple(
-        doc for doc in yaml.safe_load_all(result.stdout) if isinstance(doc, dict)
-    )
 
 
 class FluxColdBootstrapTests(unittest.TestCase):
@@ -139,7 +118,7 @@ class FluxColdBootstrapTests(unittest.TestCase):
     def test_traefik_helmrepository_available_before_infrastructure(self) -> None:
         stages = _load_stages()
         infra = stages["infrastructure"]
-        infra_docs = _render_kustomize(_stage_path(infra))
+        infra_docs = render_kustomize(_stage_path(infra))
         has_traefik_repo = any(
             doc.get("kind") == "HelmRepository"
             and doc.get("metadata", {}).get("name") == "traefik"
@@ -154,7 +133,7 @@ class FluxColdBootstrapTests(unittest.TestCase):
 
     def test_infrastructure_stage_contains_no_traefik_custom_resources(self) -> None:
         stages = _load_stages()
-        infra_docs = _render_kustomize(_stage_path(stages["infrastructure"]))
+        infra_docs = render_kustomize(_stage_path(stages["infrastructure"]))
         leaked = [
             (doc.get("kind"), doc.get("metadata", {}).get("name"))
             for doc in infra_docs
@@ -181,7 +160,7 @@ class FluxColdBootstrapTests(unittest.TestCase):
             stage_path = _stage_path(stage)
             if not (stage_path / "kustomization.yaml").exists():
                 continue
-            docs = _render_kustomize(stage_path)
+            docs = render_kustomize(stage_path)
             stage_crs = {
                 (
                     str(doc.get("kind")),
@@ -216,7 +195,7 @@ class FluxColdBootstrapTests(unittest.TestCase):
             )
 
     def test_flux_instance_is_wired_into_root_kustomization(self) -> None:
-        root_docs = _render_kustomize(CLUSTER_ROOT)
+        root_docs = render_kustomize(CLUSTER_ROOT)
         flux_instances = [
             doc.get("metadata", {}).get("name")
             for doc in root_docs
@@ -284,8 +263,8 @@ class FluxColdBootstrapTests(unittest.TestCase):
 
     def test_platform_operators_owns_crd_operator_helmreleases_without_crs(self) -> None:
         stages = _load_stages()
-        operator_docs = _render_kustomize(_stage_path(stages["platform-operators"]))
-        app_docs = _render_kustomize(_stage_path(stages["apps"]))
+        operator_docs = render_kustomize(_stage_path(stages["platform-operators"]))
+        app_docs = render_kustomize(_stage_path(stages["apps"]))
 
         operator_hrs = _helm_releases(operator_docs)
         self.assertEqual(set(operator_hrs), PLATFORM_OPERATOR_RELEASES)
@@ -338,7 +317,7 @@ class FluxColdBootstrapTests(unittest.TestCase):
 
     def test_longhorn_helmrelease_interval_is_10m(self) -> None:
         stages = _load_stages()
-        operator_hrs = _helm_releases(_render_kustomize(_stage_path(stages["platform-operators"])))
+        operator_hrs = _helm_releases(render_kustomize(_stage_path(stages["platform-operators"])))
         longhorn = operator_hrs[("longhorn-system", "longhorn")]
         self.assertEqual(longhorn["spec"].get("interval"), "10m")
 

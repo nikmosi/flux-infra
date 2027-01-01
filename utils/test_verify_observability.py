@@ -11,9 +11,8 @@ from typing import Any
 
 import yaml
 
+from manifest_test_helpers import REPO_ROOT
 from verify_observability import verify_observability
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _write_yaml(path: Path, doc: dict[str, Any]) -> None:
