@@ -6,13 +6,14 @@ from __future__ import annotations
 import importlib.util
 import inspect
 import io
+import json
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 import zipfile
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import ModuleType, TracebackType
 from unittest.mock import patch
@@ -129,6 +130,71 @@ class ListArchiveEntriesTests(unittest.TestCase):
         self.assertEqual(entries[0].path, "mods/example.jar")
         self.assertEqual(entries[0].filename, "example.jar")
         self.assertEqual(entries[0].size, 4096)
+
+
+class ParsePackwizIndexTests(unittest.TestCase):
+    def test_parses_valid_entries_skips_missing_filename_and_warns_on_bad_toml(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "mods.7z"
+            seen_cmd: list[str] = []
+
+            def fake_extract(
+                cmd: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
+                seen_cmd.extend(cmd)
+                out_flag = next(arg for arg in cmd if arg.startswith("-o"))
+                out_dir = Path(out_flag[2:])
+                (out_dir / "sodium.pw.toml").write_text(
+                    "\n".join(
+                        [
+                            'name = "Sodium"',
+                            'filename = "sodium-0.5.jar"',
+                            'side = "  Client "',
+                            'x-prismlauncher-version-number = "0.5.8"',
+                            "[download]",
+                            'url = "https://example.invalid/sodium.jar"',
+                        ]
+                    ),
+                    encoding="utf-8",
+                )
+                (out_dir / "no-filename.pw.toml").write_text(
+                    'name = "Ignored"\nside = "both"\n',
+                    encoding="utf-8",
+                )
+                (out_dir / "broken.pw.toml").write_text(
+                    "not = [valid toml",
+                    encoding="utf-8",
+                )
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with (
+                patch.object(MOD.subprocess, "run", side_effect=fake_extract),
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                mods = MOD.parse_packwiz_index("7z", archive)
+
+            self.assertEqual(seen_cmd[:3], ["7z", "e", "-y"])
+            self.assertEqual(seen_cmd[-2:], [str(archive), "mods/.index/*.pw.toml"])
+            self.assertEqual(list(mods), ["sodium-0.5.jar"])
+            mod = mods["sodium-0.5.jar"]
+            self.assertEqual(mod.slug, "sodium")
+            self.assertEqual(mod.name, "Sodium")
+            self.assertEqual(mod.filename, "sodium-0.5.jar")
+            self.assertEqual(mod.side, "client")
+            self.assertEqual(mod.version, "0.5.8")
+            self.assertEqual(mod.download_url, "https://example.invalid/sodium.jar")
+            self.assertIn("broken.pw.toml", stderr.getvalue())
+
+    def test_raises_runtime_error_when_7z_fails(self) -> None:
+        with (
+            patch.object(
+                MOD.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["7z"], 2, "", "bad archive"),
+            ),
+            self.assertRaisesRegex(RuntimeError, "bad archive"),
+        ):
+            MOD.parse_packwiz_index("7z", Path("/tmp/mods.7z"))
 
 
 class ClassifyArchiveModsTests(unittest.TestCase):
@@ -404,6 +470,118 @@ class ExtractServerModsTests(unittest.TestCase):
             self.assertEqual(sentinel.read_bytes(), b"keep")
             run_mock.assert_not_called()
 
+    def test_clean_mode_preserves_existing_target_when_7z_fails(self) -> None:
+        entry = MOD.ArchiveEntry(path="mods/new.jar", filename="new.jar", size=10, is_dir=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            target = parent / "mods"
+            target.mkdir()
+            sentinel = target / "existing.jar"
+            sentinel.write_bytes(b"keep")
+            seen_out_dir: list[Path] = []
+
+            def fail_extract(
+                cmd: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
+                out_flag = next(arg for arg in cmd if arg.startswith("-o"))
+                out_dir = Path(out_flag[2:])
+                seen_out_dir.append(out_dir)
+                (out_dir / "partial.jar").write_bytes(b"partial")
+                return subprocess.CompletedProcess(cmd, 2, "", "corrupt archive")
+
+            with patch.object(MOD.subprocess, "run", side_effect=fail_extract):
+                ok = MOD.extract_server_mods(
+                    seven_z="7z",
+                    archive_path=parent / "mods.7z",
+                    target_dir=target,
+                    entries_to_extract=[entry],
+                    clean=True,
+                )
+
+            self.assertFalse(ok)
+            self.assertEqual(len(seen_out_dir), 1)
+            self.assertNotEqual(seen_out_dir[0], target)
+            self.assertEqual(seen_out_dir[0].parent, parent)
+            self.assertEqual([p.name for p in target.iterdir()], ["existing.jar"])
+            self.assertEqual(sentinel.read_bytes(), b"keep")
+            self.assertEqual([p.name for p in parent.iterdir()], ["mods"])
+
+    def test_clean_mode_stages_in_sibling_dir_and_swaps_on_success(self) -> None:
+        entry = MOD.ArchiveEntry(path="mods/new.jar", filename="new.jar", size=10, is_dir=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            target = parent / "mods"
+            target.mkdir()
+            (target / "old.jar").write_bytes(b"old")
+            seen_out_dir: list[Path] = []
+
+            def ok_extract(
+                cmd: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
+                out_flag = next(arg for arg in cmd if arg.startswith("-o"))
+                out_dir = Path(out_flag[2:])
+                seen_out_dir.append(out_dir)
+                (out_dir / "new.jar").write_bytes(b"new")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with patch.object(MOD.subprocess, "run", side_effect=ok_extract):
+                ok = MOD.extract_server_mods(
+                    seven_z="7z",
+                    archive_path=parent / "mods.7z",
+                    target_dir=target,
+                    entries_to_extract=[entry],
+                    clean=True,
+                )
+
+            self.assertTrue(ok)
+            self.assertEqual(len(seen_out_dir), 1)
+            self.assertNotEqual(seen_out_dir[0], target)
+            self.assertEqual(seen_out_dir[0].parent, parent)
+            self.assertEqual([p.name for p in target.iterdir()], ["new.jar"])
+            self.assertEqual((target / "new.jar").read_bytes(), b"new")
+            self.assertEqual([p.name for p in parent.iterdir()], ["mods"])
+
+    def test_clean_mode_restores_existing_target_if_swap_rename_fails(self) -> None:
+        entry = MOD.ArchiveEntry(path="mods/new.jar", filename="new.jar", size=10, is_dir=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            target = parent / "mods"
+            target.mkdir()
+            (target / "existing.jar").write_bytes(b"keep")
+            real_rename = MOD.os.rename
+            rename_calls = 0
+
+            def ok_extract(
+                cmd: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
+                out_flag = next(arg for arg in cmd if arg.startswith("-o"))
+                (Path(out_flag[2:]) / "new.jar").write_bytes(b"new")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            def fail_second_rename(src: str | Path, dst: str | Path) -> None:
+                nonlocal rename_calls
+                rename_calls += 1
+                if rename_calls == 2:
+                    raise OSError("swap failed")
+                real_rename(src, dst)
+
+            with (
+                patch.object(MOD.subprocess, "run", side_effect=ok_extract),
+                patch.object(MOD.os, "rename", side_effect=fail_second_rename),
+                self.assertRaises(OSError),
+            ):
+                MOD.extract_server_mods(
+                    seven_z="7z",
+                    archive_path=parent / "mods.7z",
+                    target_dir=target,
+                    entries_to_extract=[entry],
+                    clean=True,
+                )
+
+            self.assertEqual([p.name for p in target.iterdir()], ["existing.jar"])
+            self.assertEqual((target / "existing.jar").read_bytes(), b"keep")
+            self.assertEqual([p.name for p in parent.iterdir()], ["mods"])
+
 
 class PatchModIncompatibilitiesTests(unittest.TestCase):
     @staticmethod
@@ -490,6 +668,130 @@ class PatchModIncompatibilitiesTests(unittest.TestCase):
             self.assertEqual(len(seen_temp_paths), 1)
             self.assertFalse(seen_temp_paths[0].name.endswith(".jar"))
             self.assertEqual([p.name for p in target.iterdir()], ["create-core-1.0.jar"])
+
+
+class PatchConnectivityConfigTests(unittest.TestCase):
+    def test_handles_explicit_null_fields_and_writes_sorted_json(self) -> None:
+        cases = (
+            ("null_section", {"z": 1, "malformedtraffic": None, "a": 2}),
+            (
+                "null_nested_fields",
+                {
+                    "z": 1,
+                    "malformedtraffic": {"enabled": None, "proxywhitelist": None},
+                    "a": 2,
+                },
+            ),
+        )
+        for case_name, payload in cases:
+            with self.subTest(case=case_name), tempfile.TemporaryDirectory() as tmp:
+                cfg = Path(tmp) / "connectivity.json"
+                cfg.write_text(json.dumps(payload), encoding="utf-8")
+
+                with (
+                    redirect_stdout(io.StringIO()),
+                    redirect_stderr(io.StringIO()) as stderr,
+                ):
+                    MOD.patch_connectivity_config(Path(tmp))
+
+                self.assertEqual(stderr.getvalue(), "")
+                expected = {
+                    "a": 2,
+                    "malformedtraffic": {
+                        "enabled": False,
+                        "proxywhitelist": ["0:0:0:0:0:0:0:1", "127.0.0.1", "::1"],
+                    },
+                    "z": 1,
+                }
+                self.assertEqual(
+                    cfg.read_text(encoding="utf-8"),
+                    json.dumps(expected, indent=2, sort_keys=True) + "\n",
+                )
+
+    def test_merges_and_sorts_whitelist_deterministically_and_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "connectivity.json"
+            cfg.write_text(
+                json.dumps(
+                    {
+                        "z": 1,
+                        "malformedtraffic": {
+                            "enabled": True,
+                            "proxywhitelist": ["10.0.0.2", "127.0.0.1", "10.0.0.1"],
+                        },
+                        "a": 2,
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with redirect_stdout(io.StringIO()):
+                MOD.patch_connectivity_config(Path(tmp))
+
+            expected_text = (
+                json.dumps(
+                    {
+                        "a": 2,
+                        "malformedtraffic": {
+                            "enabled": False,
+                            "proxywhitelist": [
+                                "0:0:0:0:0:0:0:1",
+                                "10.0.0.1",
+                                "10.0.0.2",
+                                "127.0.0.1",
+                                "::1",
+                            ],
+                        },
+                        "z": 1,
+                    },
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n"
+            )
+            self.assertEqual(cfg.read_text(encoding="utf-8"), expected_text)
+
+            with (
+                patch.object(MOD.os, "replace") as replace_mock,
+                redirect_stdout(io.StringIO()) as stdout,
+            ):
+                MOD.patch_connectivity_config(Path(tmp))
+
+            replace_mock.assert_not_called()
+            self.assertEqual(stdout.getvalue(), "")
+
+    def test_warns_and_preserves_file_on_invalid_root_or_whitelist(self) -> None:
+        cases = (
+            ("null_root", "null"),
+            ("non_list_whitelist", json.dumps({"malformedtraffic": {"proxywhitelist": "bad"}})),
+        )
+        for case_name, raw in cases:
+            with self.subTest(case=case_name), tempfile.TemporaryDirectory() as tmp:
+                cfg = Path(tmp) / "connectivity.json"
+                cfg.write_text(raw, encoding="utf-8")
+
+                with redirect_stderr(io.StringIO()) as stderr:
+                    MOD.patch_connectivity_config(Path(tmp))
+
+                self.assertIn("[WARN]", stderr.getvalue())
+                self.assertEqual(cfg.read_text(encoding="utf-8"), raw)
+
+    def test_atomic_write_cleans_up_temp_file_on_replace_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            cfg = target / "connectivity.json"
+            original = '{"malformedtraffic": {"enabled": true}}'
+            cfg.write_text(original, encoding="utf-8")
+
+            with (
+                patch.object(MOD.os, "replace", side_effect=OSError("disk full")),
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                MOD.patch_connectivity_config(target)
+
+            self.assertIn("[WARN]", stderr.getvalue())
+            self.assertEqual(cfg.read_text(encoding="utf-8"), original)
+            self.assertEqual([p.name for p in target.iterdir()], ["connectivity.json"])
 
 
 class PrintSummaryTests(unittest.TestCase):
