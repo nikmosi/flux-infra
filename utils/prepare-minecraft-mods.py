@@ -217,7 +217,7 @@ def list_archive_entries(seven_z: str, archive_path: Path) -> list[ArchiveEntry]
         size = int(data.get("Size") or "0")
         attrs = data.get("Attributes", "")
         is_dir = attrs.startswith("D") or data.get("Folder", "") == "+"
-        filename = Path(path).name
+        filename = PurePosixPath(path.replace("\\", "/")).name
 
         entries.append(
             ArchiveEntry(
@@ -388,7 +388,7 @@ def download_utility(
                         os.fsync(f.fileno())
                     os.chmod(tmp_path, 0o644)
                     os.replace(tmp_path, dest_file)
-                except Exception:
+                except BaseException:
                     tmp_path.unlink(missing_ok=True)
                     raise
 
@@ -528,11 +528,11 @@ def upload_via_rsync_or_scp(source_dir: Path, remote_dest: str, dry_run: bool = 
         )
         if not items:
             if dry_run:
-                print(f"[DRY-RUN] Upload command: scp -r <files in {src}> {remote_dest}")
+                print(f"[DRY-RUN] Upload command: scp -r <files in {src}> {dest}")
                 return True
             print(f"No files to upload from {source_dir}.", file=sys.stderr)
             return False
-        cmd = ["scp", "-r", *items, remote_dest]
+        cmd = ["scp", "-r", "--", *items, dest]
 
     cmd_str = " ".join(cmd)
     if dry_run:

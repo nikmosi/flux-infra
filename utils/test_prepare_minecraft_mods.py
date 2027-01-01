@@ -28,6 +28,9 @@ def load_module(
     return module
 
 
+MOD = load_module()
+
+
 class DefaultArchiveTests(unittest.TestCase):
     def test_default_archive_is_relative_to_repo_root(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -37,8 +40,8 @@ class DefaultArchiveTests(unittest.TestCase):
             copied = fake_utils / "prepare-minecraft-mods.py"
             shutil.copy2(SCRIPT_PATH, copied)
 
-            mod = load_module(copied, name="prepare_minecraft_mods_isolated")
             try:
+                mod = load_module(copied, name="prepare_minecraft_mods_isolated")
                 self.assertEqual(mod.REPO_ROOT, fake_repo)
                 self.assertEqual(mod.DEFAULT_ARCHIVE, fake_repo / "mods.7z")
             finally:
@@ -47,7 +50,6 @@ class DefaultArchiveTests(unittest.TestCase):
 
 class ListArchiveEntriesTests(unittest.TestCase):
     def test_parses_entries_and_handles_empty_size_line(self) -> None:
-        mod = load_module()
         slt_output = (
             "Path = mods/example.jar\n"
             "Size = 4096\n"
@@ -60,6 +62,10 @@ class ListArchiveEntriesTests(unittest.TestCase):
             "\n"
             "Path = mods/no_size_key.jar\n"
             "Attributes = A\n"
+            "\n"
+            "Path = mods\\win_client.jar\n"
+            "Size = 512\n"
+            "Attributes = A\n"
         )
         fake_result = subprocess.CompletedProcess(
             args=["7z", "l", "-slt", "mods.7z"],
@@ -67,10 +73,10 @@ class ListArchiveEntriesTests(unittest.TestCase):
             stdout=slt_output,
             stderr="",
         )
-        with patch.object(mod.subprocess, "run", return_value=fake_result):
-            entries = mod.list_archive_entries("7z", Path("mods.7z"))
+        with patch.object(MOD.subprocess, "run", return_value=fake_result):
+            entries = MOD.list_archive_entries("7z", Path("mods.7z"))
 
-        self.assertEqual(len(entries), 3)
+        self.assertEqual(len(entries), 4)
         self.assertEqual(entries[0].path, "mods/example.jar")
         self.assertEqual(entries[0].filename, "example.jar")
         self.assertEqual(entries[0].size, 4096)
@@ -84,32 +90,39 @@ class ListArchiveEntriesTests(unittest.TestCase):
         self.assertEqual(entries[2].size, 0)
         self.assertFalse(entries[2].is_dir)
 
+        self.assertEqual(entries[3].filename, "win_client.jar")
+
 
 class ClassifyArchiveModsTests(unittest.TestCase):
     def test_classifies_only_direct_children_of_mods(self) -> None:
-        mod = load_module()
         entries = [
-            mod.ArchiveEntry("mods/server.jar", "server.jar", 100, False),
-            mod.ArchiveEntry("mods/client.jar", "client.jar", 100, False),
-            mod.ArchiveEntry("mods/dup.jar.duplicate", "dup.jar.duplicate", 100, False),
-            mod.ArchiveEntry("mods/off.jar.disabled", "off.jar.disabled", 100, False),
-            mod.ArchiveEntry("mods/unindexed.jar", "unindexed.jar", 100, False),
-            mod.ArchiveEntry("mods/nested/inner.jar", "inner.jar", 100, False),
-            mod.ArchiveEntry("mods/deep/sub/inner2.jar", "inner2.jar", 100, False),
-            mod.ArchiveEntry("mods/.index/server.pw.toml", "server.pw.toml", 50, False),
-            mod.ArchiveEntry("mods/.connector/shim.jar", "shim.jar", 50, False),
-            mod.ArchiveEntry("mods/subdir", "subdir", 0, True),
-            mod.ArchiveEntry("config/foo.json", "foo.json", 10, False),
+            MOD.ArchiveEntry("mods/server.jar", "server.jar", 100, False),
+            MOD.ArchiveEntry("mods/client.jar", "client.jar", 100, False),
+            MOD.ArchiveEntry("mods\\win_client.jar", "win_client.jar", 100, False),
+            MOD.ArchiveEntry("mods\\nested\\win_inner.jar", "win_inner.jar", 100, False),
+            MOD.ArchiveEntry("mods/dup.jar.duplicate", "dup.jar.duplicate", 100, False),
+            MOD.ArchiveEntry("mods/off.jar.disabled", "off.jar.disabled", 100, False),
+            MOD.ArchiveEntry("mods/unindexed.jar", "unindexed.jar", 100, False),
+            MOD.ArchiveEntry("mods/nested/inner.jar", "inner.jar", 100, False),
+            MOD.ArchiveEntry("mods/deep/sub/inner2.jar", "inner2.jar", 100, False),
+            MOD.ArchiveEntry("mods/.index/server.pw.toml", "server.pw.toml", 50, False),
+            MOD.ArchiveEntry("mods/.connector/shim.jar", "shim.jar", 50, False),
+            MOD.ArchiveEntry("mods/subdir", "subdir", 0, True),
+            MOD.ArchiveEntry("config/foo.json", "foo.json", 10, False),
         ]
         packwiz = {
-            "server.jar": mod.PackwizMod("server", "Server Mod", "server.jar", "both"),
-            "client.jar": mod.PackwizMod("client", "Client Mod", "client.jar", "client"),
+            "server.jar": MOD.PackwizMod("server", "Server Mod", "server.jar", "both"),
+            "client.jar": MOD.PackwizMod("client", "Client Mod", "client.jar", "client"),
+            "win_client.jar": MOD.PackwizMod("win", "Win Client", "win_client.jar", "client"),
         }
 
-        res = mod.classify_archive_mods(entries, packwiz)
+        res = MOD.classify_archive_mods(entries, packwiz)
 
         self.assertEqual([m.filename for m in res.server_mods_indexed], ["server.jar"])
-        self.assertEqual([m.filename for m in res.client_mods_excluded], ["client.jar"])
+        self.assertEqual(
+            [m.filename for m in res.client_mods_excluded],
+            ["client.jar", "win_client.jar"],
+        )
         self.assertEqual(
             res.duplicate_files_skipped,
             ["mods/dup.jar.duplicate", "mods/off.jar.disabled"],
@@ -146,12 +159,11 @@ class _FakeHTTPResponse:
 
 class DownloadUtilityTests(unittest.TestCase):
     def test_unquotes_percent_encoded_filename_and_writes_jar(self) -> None:
-        mod = load_module()
         encoded_url = (
             "https://cdn.modrinth.com/data/4WWQxlQP/versions/rx1c7m6q/"
             "servercore-forge-1.5.2%2B1.20.1.jar"
         )
-        util = mod.UtilityMod(
+        util = MOD.UtilityMod(
             name="ServerCore Forge",
             purpose="Optimization",
             default_filename="servercore-forge-1.5.2+1.20.1.jar",
@@ -163,27 +175,25 @@ class DownloadUtilityTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.object(
-                mod.urllib.request,
+                MOD.urllib.request,
                 "urlopen",
                 return_value=_FakeHTTPResponse(encoded_url, payload),
             ),
         ):
             target = Path(tmp)
-            ok, _msg, path = mod.download_utility(util, target)
+            ok, _msg, path = MOD.download_utility(util, target)
 
             self.assertTrue(ok)
-            self.assertEqual(path, target / "servercore-forge-1.5.2+1.20.1.jar")
-            self.assertEqual(
-                [p.name for p in target.iterdir()],
-                ["servercore-forge-1.5.2+1.20.1.jar"],
-            )
-            self.assertEqual((target / "servercore-forge-1.5.2+1.20.1.jar").read_bytes(), payload)
+            dest = target / "servercore-forge-1.5.2+1.20.1.jar"
+            self.assertEqual(path, dest)
+            self.assertEqual([p.name for p in target.iterdir()], [dest.name])
+            self.assertEqual(dest.read_bytes(), payload)
+            self.assertEqual(dest.stat().st_mode & 0o777, 0o644)
 
     def test_rejects_non_zip_payload_and_falls_back(self) -> None:
-        mod = load_module()
         bad_url = "https://example.com/bad.jar"
         good_url = "https://example.com/good.jar"
-        util = mod.UtilityMod(
+        util = MOD.UtilityMod(
             name="Test Mod",
             purpose="Testing",
             default_filename="test-1.0.jar",
@@ -197,10 +207,10 @@ class DownloadUtilityTests(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as tmp,
-            patch.object(mod.urllib.request, "urlopen", side_effect=responses),
+            patch.object(MOD.urllib.request, "urlopen", side_effect=responses),
         ):
             target = Path(tmp)
-            ok, _msg, path = mod.download_utility(util, target)
+            ok, _msg, path = MOD.download_utility(util, target)
 
             self.assertTrue(ok)
             self.assertEqual(path, target / "good.jar")
@@ -208,9 +218,8 @@ class DownloadUtilityTests(unittest.TestCase):
             self.assertEqual((target / "good.jar").read_bytes(), b"PK\x03\x04goodjar")
 
     def test_fails_when_all_urls_return_invalid_magic_bytes(self) -> None:
-        mod = load_module()
         bad_url = "https://example.com/bad.jar"
-        util = mod.UtilityMod(
+        util = MOD.UtilityMod(
             name="Bad Mod",
             purpose="Testing",
             default_filename="bad-1.0.jar",
@@ -221,13 +230,13 @@ class DownloadUtilityTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.object(
-                mod.urllib.request,
+                MOD.urllib.request,
                 "urlopen",
                 return_value=_FakeHTTPResponse(bad_url, b"not-a-zip"),
             ),
         ):
             target = Path(tmp)
-            ok, msg, path = mod.download_utility(util, target)
+            ok, msg, path = MOD.download_utility(util, target)
 
             self.assertFalse(ok)
             self.assertIsNone(path)
@@ -235,9 +244,8 @@ class DownloadUtilityTests(unittest.TestCase):
             self.assertEqual(list(target.iterdir()), [])
 
     def test_atomic_write_cleans_up_temp_file_on_replace_failure(self) -> None:
-        mod = load_module()
         url = "https://example.com/other.jar"
-        util = mod.UtilityMod(
+        util = MOD.UtilityMod(
             name="Atomic Mod",
             purpose="Testing",
             default_filename="atomic-1.0.jar",
@@ -248,17 +256,17 @@ class DownloadUtilityTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.object(
-                mod.urllib.request,
+                MOD.urllib.request,
                 "urlopen",
                 return_value=_FakeHTTPResponse(url, b"PK\x03\x04new"),
             ),
-            patch.object(mod.os, "replace", side_effect=OSError("disk full")),
+            patch.object(MOD.os, "replace", side_effect=OSError("disk full")),
         ):
             target = Path(tmp)
             existing = target / "other.jar"
             existing.write_bytes(b"PK\x03\x04old")
 
-            ok, _msg, path = mod.download_utility(util, target)
+            ok, _msg, path = MOD.download_utility(util, target)
 
             self.assertFalse(ok)
             self.assertIsNone(path)
@@ -268,18 +276,17 @@ class DownloadUtilityTests(unittest.TestCase):
 
 class UploadViaRsyncOrScpTests(unittest.TestCase):
     def test_uses_rsync_when_available(self) -> None:
-        mod = load_module()
         with (
             tempfile.TemporaryDirectory() as tmp,
-            patch.object(mod.shutil, "which", return_value="/usr/bin/rsync"),
+            patch.object(MOD.shutil, "which", return_value="/usr/bin/rsync"),
             patch.object(
-                mod.subprocess,
+                MOD.subprocess,
                 "run",
                 return_value=subprocess.CompletedProcess(["rsync"], 0),
             ) as run_mock,
         ):
             src = Path(tmp)
-            ok = mod.upload_via_rsync_or_scp(src, "host:/data/mods")
+            ok = MOD.upload_via_rsync_or_scp(src, "host:/data/mods")
 
             self.assertTrue(ok)
             run_mock.assert_called_once_with(
@@ -287,12 +294,11 @@ class UploadViaRsyncOrScpTests(unittest.TestCase):
             )
 
     def test_scp_fallback_expands_files_without_literal_glob(self) -> None:
-        mod = load_module()
         with (
             tempfile.TemporaryDirectory() as tmp,
-            patch.object(mod.shutil, "which", return_value=None),
+            patch.object(MOD.shutil, "which", return_value=None),
             patch.object(
-                mod.subprocess,
+                MOD.subprocess,
                 "run",
                 return_value=subprocess.CompletedProcess(["scp"], 0),
             ) as run_mock,
@@ -305,34 +311,32 @@ class UploadViaRsyncOrScpTests(unittest.TestCase):
             mod_a.write_bytes(b"a")
             hidden.write_bytes(b"h")
 
-            ok = mod.upload_via_rsync_or_scp(src, "host:/data/mods")
+            ok = MOD.upload_via_rsync_or_scp(src, "host:/data/mods")
 
             self.assertTrue(ok)
             run_mock.assert_called_once_with(
-                ["scp", "-r", str(mod_a), str(mod_b), "host:/data/mods"]
+                ["scp", "-r", "--", str(mod_a), str(mod_b), "host:/data/mods/"]
             )
 
     def test_scp_fallback_empty_dir_returns_false(self) -> None:
-        mod = load_module()
         with (
             tempfile.TemporaryDirectory() as tmp,
-            patch.object(mod.shutil, "which", return_value=None),
-            patch.object(mod.subprocess, "run") as run_mock,
+            patch.object(MOD.shutil, "which", return_value=None),
+            patch.object(MOD.subprocess, "run") as run_mock,
         ):
-            ok = mod.upload_via_rsync_or_scp(Path(tmp), "host:/data/mods")
+            ok = MOD.upload_via_rsync_or_scp(Path(tmp), "host:/data/mods")
 
             self.assertFalse(ok)
             run_mock.assert_not_called()
 
     def test_scp_fallback_dry_run_missing_dir_returns_true(self) -> None:
-        mod = load_module()
         with (
             tempfile.TemporaryDirectory() as tmp,
-            patch.object(mod.shutil, "which", return_value=None),
-            patch.object(mod.subprocess, "run") as run_mock,
+            patch.object(MOD.shutil, "which", return_value=None),
+            patch.object(MOD.subprocess, "run") as run_mock,
         ):
             missing = Path(tmp) / "does-not-exist"
-            ok = mod.upload_via_rsync_or_scp(missing, "host:/data/mods", dry_run=True)
+            ok = MOD.upload_via_rsync_or_scp(missing, "host:/data/mods", dry_run=True)
 
             self.assertTrue(ok)
             run_mock.assert_not_called()
