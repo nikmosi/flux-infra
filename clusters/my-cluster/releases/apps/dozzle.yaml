@@ -18,5 +18,16 @@ spec:
     ingress:
       annotations:
         traefik.ingress.kubernetes.io/router.tls.options: networking-mtls-strict@kubernetescrd
+      hosts:
+        - host: dozzle.xinfra.ru
+          paths:
+            - path: /
+              pathType: Prefix
+      tls:
+        - hosts:
+            - dozzle.xinfra.ru
+          secretName: wildcard-xinfra-ru-tls
+    forwardAuth:
+      address: http://authelia.security.svc.cluster.local/api/authz/forward-auth
     persistence:
       storageClassName: longhorn-low
