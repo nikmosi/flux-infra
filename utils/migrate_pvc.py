@@ -42,7 +42,6 @@ MIGRATOR_TIMEOUT_S = 1800  # 30 минут максимум на один PVC
 # Валидация размера PVC: целое положительное число + двоичный суффикс k8s (Ki/Mi/Gi/Ti/Pi/Ei)
 _SIZE_RE = re.compile(r"^\d+(Ki|Mi|Gi|Ti|Pi|Ei)\Z")
 # Парсинг размеров k8s для сравнения (включая десятичные и дробные значения, например 10G, 1.5Gi)
-_PARSE_SIZE_RE = re.compile(r"^(\d+(?:\.\d+)?)(Ki|Mi|Gi|Ti|Pi|Ei|k|K|M|G|T|P|E)\Z")
 _GIB_BYTES = 1024.0 ** 3
 _SIZE_MULTIPLIERS: dict[str, float] = {
     "Ki": 1 / (1024 * 1024),
@@ -52,13 +51,15 @@ _SIZE_MULTIPLIERS: dict[str, float] = {
     "Pi": 1024.0 * 1024.0,
     "Ei": 1024.0 ** 3,
     "k": 1e3 / _GIB_BYTES,
-    "K": 1e3 / _GIB_BYTES,
     "M": 1e6 / _GIB_BYTES,
     "G": 1e9 / _GIB_BYTES,
     "T": 1e12 / _GIB_BYTES,
     "P": 1e15 / _GIB_BYTES,
     "E": 1e18 / _GIB_BYTES,
 }
+_PARSE_SIZE_RE = re.compile(
+    rf"^(\d+(?:\.\d+)?)({'|'.join(sorted(_SIZE_MULTIPLIERS, key=len, reverse=True))})\Z"
+)
 _DRY_RUN_PVC_DATA: dict[str, Any] = {
     "spec": {
         "resources": {"requests": {"storage": "1Gi"}},
@@ -100,6 +101,16 @@ def log_cmd(args: list[str]) -> None:
 def validate_size(size: str) -> bool:
     """Проверяет, что строка является положительным размером k8s (например, 15Gi)."""
     return bool(_SIZE_RE.fullmatch(size)) and int(size[:-2]) > 0
+
+
+def _format_size_error(label: str, size: str) -> str:
+    return (
+        f"Некорректный {label}: '{size}'.\n"
+        "Ожидается целое положительное число с двоичным суффиксом, "
+        "например: 15Gi, 500Mi, 2Ti.\n"
+        "Допустимые суффиксы: Ki, Mi, Gi, Ti, Pi, Ei "
+        "(десятичные и дробные значения не поддерживаются)."
+    )
 
 
 def parse_size_gib(size: str) -> float | None:
@@ -247,7 +258,9 @@ class ClusterPort(Protocol):
 
     def kubectl_json(self, args: list[str]) -> dict[str, Any]: ...
 
-    def kubectl_jsonpath(self, args: list[str], jsonpath: str) -> str: ...
+    def kubectl_jsonpath(
+        self, args: list[str], jsonpath: str, *, timeout: float | None = None
+    ) -> str: ...
 
     def apply_manifest(self, manifest: str, *, title: str = "Apply") -> None: ...
 
@@ -293,9 +306,11 @@ class SubprocessKubectlAdapter:
         result: dict[str, Any] = json.loads(cp.stdout)
         return result
 
-    def kubectl_jsonpath(self, args: list[str], jsonpath: str) -> str:
+    def kubectl_jsonpath(
+        self, args: list[str], jsonpath: str, *, timeout: float | None = None
+    ) -> str:
         full = [*args, "-o", f"jsonpath={jsonpath}"]
-        cp = self.kubectl(full, capture=True, check=True)
+        cp = self.kubectl(full, capture=True, check=True, timeout=timeout)
         return cp.stdout.strip() if not self.dry_run else ""
 
     def apply_manifest(self, manifest: str, *, title: str = "Apply") -> None:
@@ -565,10 +580,18 @@ def wait_for_migrator(
         except subprocess.TimeoutExpired:
             log("WARNING", "kubectl logs -f превысил таймаут, проверяем статус...")
 
-        phase = runner.kubectl_jsonpath(
-            ["get", "pod", "-n", runner.namespace, MIGRATOR_POD],
-            "{.status.phase}",
-        )
+        status_left = deadline - time.time()
+        if status_left <= 0:
+            break
+        try:
+            phase = runner.kubectl_jsonpath(
+                ["get", "pod", "-n", runner.namespace, MIGRATOR_POD],
+                "{.status.phase}",
+                timeout=status_left,
+            )
+        except subprocess.TimeoutExpired:
+            log("WARNING", "kubectl get pod превысил оставшийся таймаут migrator...")
+            break
         if phase == "Succeeded":
             log("SUCCESS", f"Migrator завершён: {phase}")
             return
@@ -578,7 +601,10 @@ def wait_for_migrator(
                 f"kubectl logs -n {runner.namespace} {MIGRATOR_POD}"
             )
         log("WARNING", f"Фаза {phase}, продолжаем ожидание...")
-        sleep_fn(min(5, remaining))
+        sleep_left = deadline - time.time()
+        if sleep_left <= 0:
+            break
+        sleep_fn(min(5.0, sleep_left))
 
     raise RuntimeError(
         f"Migrator не завершился за {MIGRATOR_TIMEOUT_S}с. "
@@ -619,13 +645,7 @@ def migrate_pvc(
     # Запрос целевого размера (аргумент или интерактивно)
     target_size = _resolve_target_size(target_size, source_size, _AUTO_CONFIRM)
     if not validate_size(target_size):
-        print_error_panel(
-            f"Некорректный размер PVC: '{target_size}'.\n"
-            "Ожидается целое положительное число с двоичным суффиксом, "
-            "например: 15Gi, 500Mi, 2Ti.\n"
-            "Допустимые суффиксы: Ki, Mi, Gi, Ti, Pi, Ei "
-            "(десятичные и дробные значения не поддерживаются)."
-        )
+        print_error_panel(_format_size_error("размер PVC", target_size))
         raise RuntimeError(f"Некорректный размер PVC: {target_size}")
 
     size_changed = source_size != target_size
@@ -943,7 +963,7 @@ def main() -> int:
                 ("--workload", args.workload),
                 ("--pvc", args.pvc),
             )
-            if not value
+            if not (value and value.strip())
         ]
         if missing:
             print_error_panel(
@@ -1026,13 +1046,7 @@ def main() -> int:
     target_size = _resolve_target_size(args.target_size, source_size, args.yes)
     if not validate_size(target_size):
         label = "--target-size" if args.target_size is not None else "размер PVC"
-        print_error_panel(
-            f"Некорректный {label}: '{target_size}'.\n"
-            "Ожидается целое положительное число с двоичным суффиксом, "
-            "например: 15Gi, 500Mi, 2Ti.\n"
-            "Допустимые суффиксы: Ki, Mi, Gi, Ti, Pi, Ei "
-            "(десятичные и дробные значения не поддерживаются)."
-        )
+        print_error_panel(_format_size_error(label, target_size))
         return 1
 
     # Предупреждение при уменьшении
