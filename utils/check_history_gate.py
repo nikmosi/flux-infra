@@ -19,10 +19,10 @@ import yaml
 
 @dataclass
 class GateConfig:
-    forbidden_emails: list[str] = field(default_factory=list)
-    forbidden_path_globs: list[str] = field(default_factory=list)
-    forbidden_literals: list[str] = field(default_factory=list)
-    forbidden_regexes: list[str] = field(default_factory=list)
+    forbidden_emails: frozenset[str] = field(default_factory=frozenset)
+    forbidden_path_globs: tuple[str, ...] = ()
+    forbidden_literals: tuple[str, ...] = ()
+    forbidden_regexes: tuple[re.Pattern[str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -46,11 +46,46 @@ def _load_config(path: Path | None) -> GateConfig:
         return GateConfig()
     raw: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     return GateConfig(
-        forbidden_emails=[str(x).lower() for x in raw.get("forbidden_emails", [])],
-        forbidden_path_globs=[str(x) for x in raw.get("forbidden_path_globs", [])],
-        forbidden_literals=[str(x) for x in raw.get("forbidden_literals", [])],
-        forbidden_regexes=[str(x) for x in raw.get("forbidden_regexes", [])],
+        forbidden_emails=frozenset(str(x).lower() for x in raw.get("forbidden_emails", [])),
+        forbidden_path_globs=tuple(str(x) for x in raw.get("forbidden_path_globs", [])),
+        forbidden_literals=tuple(
+            str(x).lower() for x in raw.get("forbidden_literals", []) if str(x)
+        ),
+        forbidden_regexes=tuple(
+            re.compile(str(r), re.IGNORECASE) for r in raw.get("forbidden_regexes", [])
+        ),
     )
+
+
+def _match_forbidden_text(
+    text: str,
+    config: GateConfig,
+    *,
+    category: str,
+    location: str,
+    subject: str,
+) -> list[Finding]:
+    findings: list[Finding] = []
+    text_lower = text.lower()
+    for idx, lit in enumerate(config.forbidden_literals):
+        if lit in text_lower:
+            findings.append(
+                Finding(
+                    category=category,
+                    location=location,
+                    detail=f"{subject} matches forbidden literal #{idx}",
+                )
+            )
+    for pat in config.forbidden_regexes:
+        if pat.search(text):
+            findings.append(
+                Finding(
+                    category=category,
+                    location=location,
+                    detail=f"{subject} matches forbidden regex {pat.pattern!r}",
+                )
+            )
+    return findings
 
 
 def _check_yaml_blob(sha: str, paths: list[str], text: str) -> list[Finding]:
@@ -59,22 +94,20 @@ def _check_yaml_blob(sha: str, paths: list[str], text: str) -> list[Finding]:
     if not yaml_paths:
         return findings
 
-    is_sops_file = any(p.endswith((".enc.yaml", ".enc.yml")) for p in yaml_paths) or bool(
-        re.search(r"^sops:\s*$", text, re.MULTILINE)
-    )
-    if is_sops_file and "last-applied-configuration" in text:
+    location = f"blob:{sha[:10]} ({', '.join(yaml_paths[:3])})"
+    if "last-applied-configuration" in text:
         for line in text.splitlines():
             if "last-applied-configuration" in line and "ENC[" not in line:
                 findings.append(
                     Finding(
                         category="unencrypted-last-applied-configuration",
-                        location=f"blob:{sha[:10]} ({', '.join(yaml_paths[:3])})",
-                        detail="Unencrypted last-applied-configuration annotation in SOPS file",
+                        location=location,
+                        detail="Unencrypted last-applied-configuration annotation in YAML file",
                     )
                 )
                 break
 
-    if "{{" not in text and "kind:" in text and "Secret" in text:
+    if "kind:" in text and "Secret" in text:
         try:
             docs = list(yaml.safe_load_all(text))
         except yaml.YAMLError:
@@ -84,7 +117,7 @@ def _check_yaml_blob(sha: str, paths: list[str], text: str) -> list[Finding]:
                 findings.append(
                     Finding(
                         category="plaintext-secret",
-                        location=f"blob:{sha[:10]} ({', '.join(yaml_paths[:3])})",
+                        location=location,
                         detail="Plaintext Kubernetes Secret manifest without SOPS encryption",
                     )
                 )
@@ -93,11 +126,7 @@ def _check_yaml_blob(sha: str, paths: list[str], text: str) -> list[Finding]:
     return findings
 
 
-def _check_commits(
-    repo: Path,
-    config: GateConfig,
-    compiled_regexes: list[re.Pattern[str]],
-) -> list[Finding]:
+def _check_commits(repo: Path, config: GateConfig) -> list[Finding]:
     findings: list[Finding] = []
     raw = _git(
         repo,
@@ -105,9 +134,6 @@ def _check_commits(
         "--all",
         "--format=%H%x1f%ae%x1f%ce%x1f%B%x1e",
     ).decode("utf-8", errors="replace")
-
-    lower_literals = [lit.lower() for lit in config.forbidden_literals if lit]
-    forbidden_emails = set(config.forbidden_emails)
 
     for record in raw.split("\x1e"):
         record = record.strip("\n")
@@ -117,42 +143,110 @@ def _check_commits(
         if len(parts) < 4:
             continue
         sha, author_email, committer_email, message = parts
-        if author_email.lower() in forbidden_emails:
+        loc = f"commit:{sha[:10]}"
+        if author_email.lower() in config.forbidden_emails:
             findings.append(
                 Finding(
                     category="forbidden-email",
-                    location=f"commit:{sha[:10]}",
+                    location=loc,
                     detail="Author email matches forbidden email list",
                 )
             )
-        if committer_email.lower() in forbidden_emails:
+        if committer_email.lower() in config.forbidden_emails:
             findings.append(
                 Finding(
                     category="forbidden-email",
-                    location=f"commit:{sha[:10]}",
+                    location=loc,
                     detail="Committer email matches forbidden email list",
                 )
             )
-        msg_lower = message.lower()
-        for idx, lit in enumerate(lower_literals):
-            if lit in msg_lower:
+        findings.extend(
+            _match_forbidden_text(
+                message,
+                config,
+                category="forbidden-commit-message",
+                location=loc,
+                subject="Commit message",
+            )
+        )
+    return findings
+
+
+def _check_all_paths(repo: Path, config: GateConfig) -> list[Finding]:
+    if not config.forbidden_path_globs:
+        return []
+    findings: list[Finding] = []
+    raw = _git(repo, "log", "--all", "--pretty=format:", "--name-only").decode(
+        "utf-8", errors="replace"
+    )
+    all_paths = sorted({line.strip() for line in raw.splitlines() if line.strip()})
+    for file_path in all_paths:
+        for glob_pat in config.forbidden_path_globs:
+            if fnmatch.fnmatch(file_path, glob_pat):
                 findings.append(
                     Finding(
-                        category="forbidden-commit-message",
-                        location=f"commit:{sha[:10]}",
-                        detail=f"Commit message matches forbidden literal #{idx}",
-                    )
-                )
-        for pat in compiled_regexes:
-            if pat.search(message):
-                findings.append(
-                    Finding(
-                        category="forbidden-commit-message",
-                        location=f"commit:{sha[:10]}",
-                        detail=f"Commit message matches forbidden regex {pat.pattern!r}",
+                        category="forbidden-path",
+                        location=f"path:{file_path}",
+                        detail=f"Path matches forbidden glob {glob_pat!r}",
                     )
                 )
     return findings
+
+
+def _check_blobs(repo: Path, config: GateConfig) -> list[Finding]:
+    findings: list[Finding] = []
+    rev_list = _git(repo, "rev-list", "--objects", "--all").decode("utf-8", errors="replace")
+    blob_paths: dict[str, set[str]] = defaultdict(set)
+    for line in rev_list.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) == 2:
+            blob_paths[parts[0]].add(parts[1])
+
+    shas = sorted(blob_paths.keys())
+    obj_types: dict[str, str] = {}
+    if shas:
+        batch_in = ("\n".join(shas) + "\n").encode("utf-8")
+        batch_out = subprocess.run(
+            ["git", "-C", str(repo), "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+            input=batch_in,
+            capture_output=True,
+            check=True,
+        ).stdout.decode("utf-8", errors="replace")
+        for line in batch_out.splitlines():
+            entry_parts = line.split()
+            if len(entry_parts) == 2:
+                obj_types[entry_parts[0]] = entry_parts[1]
+
+    for sha in shas:
+        if obj_types.get(sha) != "blob":
+            continue
+        paths = sorted(blob_paths[sha])
+        blob = _git(repo, "cat-file", "blob", sha)
+        if b"\x00" in blob[:4096]:
+            continue
+        text = blob.decode("utf-8", errors="ignore")
+        findings.extend(_check_yaml_blob(sha, paths, text))
+        findings.extend(
+            _match_forbidden_text(
+                text,
+                config,
+                category="forbidden-content",
+                location=f"blob:{sha[:10]} ({', '.join(paths[:3])})",
+                subject="Blob",
+            )
+        )
+    return findings
+
+
+def _extract_trufflehog_git_meta(obj: dict[str, Any]) -> dict[str, Any]:
+    src = obj.get("SourceMetadata")
+    if not isinstance(src, dict):
+        return {}
+    data = src.get("Data")
+    if not isinstance(data, dict):
+        return {}
+    git_meta = data.get("Git")
+    return git_meta if isinstance(git_meta, dict) else {}
 
 
 def _check_trufflehog(repo: Path) -> list[Finding]:
@@ -180,8 +274,8 @@ def _check_trufflehog(repo: Path) -> list[Finding]:
             obj = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if "DetectorName" in obj:
-            git_meta = obj.get("SourceMetadata", {}).get("Data", {}).get("Git", {})
+        if isinstance(obj, dict) and "DetectorName" in obj:
+            git_meta = _extract_trufflehog_git_meta(obj)
             commit = str(git_meta.get("commit", ""))[:10]
             file_path = str(git_meta.get("file", ""))
             findings.append(
@@ -210,80 +304,11 @@ def scan_repository(
     skip_trufflehog: bool = False,
 ) -> list[Finding]:
     findings: list[Finding] = []
-    compiled_regexes = [re.compile(r, re.IGNORECASE) for r in config.forbidden_regexes]
-    lower_literals = [lit.lower() for lit in config.forbidden_literals if lit]
-
-    findings.extend(_check_commits(repo, config, compiled_regexes))
-
-    rev_list = _git(repo, "rev-list", "--objects", "--all").decode("utf-8", errors="replace")
-    blob_paths: dict[str, set[str]] = defaultdict(set)
-    for line in rev_list.splitlines():
-        parts = line.split(None, 1)
-        if len(parts) == 2:
-            blob_paths[parts[0]].add(parts[1])
-
-    # Batch object types via cat-file --batch-check for speed
-    shas = sorted(blob_paths.keys())
-    if shas:
-        batch_in = ("\n".join(shas) + "\n").encode("utf-8")
-        batch_out = subprocess.run(
-            ["git", "-C", str(repo), "cat-file", "--batch-check=%(objectname) %(objecttype)"],
-            input=batch_in,
-            capture_output=True,
-            check=True,
-        ).stdout.decode("utf-8", errors="replace")
-        obj_types: dict[str, str] = {}
-        for line in batch_out.splitlines():
-            entry_parts = line.split()
-            if len(entry_parts) == 2:
-                obj_types[entry_parts[0]] = entry_parts[1]
-    else:
-        obj_types = {}
-
-    for sha in shas:
-        paths = sorted(blob_paths[sha])
-        for file_path in paths:
-            for glob_pat in config.forbidden_path_globs:
-                if fnmatch.fnmatch(file_path, glob_pat):
-                    findings.append(
-                        Finding(
-                            category="forbidden-path",
-                            location=f"blob:{sha[:10]} ({file_path})",
-                            detail=f"Path matches forbidden glob {glob_pat!r}",
-                        )
-                    )
-
-        if obj_types.get(sha) != "blob":
-            continue
-        blob = _git(repo, "cat-file", "blob", sha)
-        if b"\x00" in blob[:4096]:
-            continue
-        text = blob.decode("utf-8", errors="ignore")
-        findings.extend(_check_yaml_blob(sha, paths, text))
-
-        text_lower = text.lower()
-        for idx, lit in enumerate(lower_literals):
-            if lit in text_lower:
-                findings.append(
-                    Finding(
-                        category="forbidden-content",
-                        location=f"blob:{sha[:10]} ({', '.join(paths[:3])})",
-                        detail=f"Blob matches forbidden literal #{idx}",
-                    )
-                )
-        for pat in compiled_regexes:
-            if pat.search(text):
-                findings.append(
-                    Finding(
-                        category="forbidden-content",
-                        location=f"blob:{sha[:10]} ({', '.join(paths[:3])})",
-                        detail=f"Blob matches forbidden regex {pat.pattern!r}",
-                    )
-                )
-
+    findings.extend(_check_commits(repo, config))
+    findings.extend(_check_all_paths(repo, config))
+    findings.extend(_check_blobs(repo, config))
     if not skip_trufflehog:
         findings.extend(_check_trufflehog(repo))
-
     return findings
 
 
