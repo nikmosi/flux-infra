@@ -3,8 +3,12 @@
 
 from __future__ import annotations
 
+import json
+import os
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from typing import Any
 
 import yaml
@@ -31,6 +35,12 @@ class InMemoryClusterAdapter:
         self.statefulsets: dict[str, dict[str, Any]] = {}
         self.migrator_phases = list(migrator_phases or ["Succeeded"])
         self.events: list[str] = []
+        self.applied_manifests: dict[str, dict[str, Any]] = {}
+        self.force_temp_pv_name: str | None = None
+        self.force_rebind_pv_name: str | None = None
+        self.pod_polls: list[list[str]] = []
+        self.get_pods_returncode: int = 0
+        self.get_pods_stderr: str = ""
         self._pv_seq = 0
 
     def add_pvc(
@@ -70,6 +80,18 @@ class InMemoryClusterAdapter:
                 store[name]["status"] = {"readyReplicas": replicas}
             return subprocess.CompletedProcess(["kubectl", *args], 0, "", "")
 
+        if cmd == "get" and args[1] == "pods":
+            if self.get_pods_returncode != 0:
+                return subprocess.CompletedProcess(
+                    ["kubectl", *args], self.get_pods_returncode, "", self.get_pods_stderr
+                )
+            if self.pod_polls:
+                pods = self.pod_polls.pop(0) if len(self.pod_polls) > 1 else self.pod_polls[0]
+            else:
+                pods = []
+            stdout = "\n".join(f"pod/{p}" for p in pods)
+            return subprocess.CompletedProcess(["kubectl", *args], 0, stdout, "")
+
         if cmd == "get" and "-o" in args and "jsonpath={.status.readyReplicas}" in args:
             wtype, name = args[1], args[2]
             store = self.deployments if wtype == "deployment" else self.statefulsets
@@ -90,7 +112,16 @@ class InMemoryClusterAdapter:
             joined = " ".join(args)
             if "Retain" in joined:
                 pv["reclaimPolicy"] = "Retain"
-            if "/spec/claimRef" in joined:
+            patch_arg = next((a[3:] for a in args if a.startswith("-p=")), None)
+            if patch_arg is not None:
+                ops = json.loads(patch_arg)
+                for op in ops:
+                    if op.get("path") == "/spec/claimRef":
+                        if op.get("op") == "remove":
+                            pv.pop("claimRef", None)
+                        elif op.get("op") == "replace":
+                            pv["claimRef"] = dict(op["value"])
+            elif "/spec/claimRef" in joined:
                 pv.pop("claimRef", None)
             return subprocess.CompletedProcess(["kubectl", *args], 0, "", "")
 
@@ -106,9 +137,15 @@ class InMemoryClusterAdapter:
         if args[:2] == ["get", "pvc"]:
             return {"items": list(self.pvcs.values())}
         if args[:2] == ["get", "deployment"] and len(args) >= 3 and args[2] != "-n":
-            return self.deployments[args[2]]
+            data = self.deployments[args[2]]
+            if "spec" not in data:
+                return {**data, "spec": {"selector": {"matchLabels": {"app": args[2]}}}}
+            return data
         if args[:2] == ["get", "statefulset"] and len(args) >= 3 and args[2] != "-n":
-            return self.statefulsets[args[2]]
+            data = self.statefulsets[args[2]]
+            if "spec" not in data:
+                return {**data, "spec": {"selector": {"matchLabels": {"app": args[2]}}}}
+            return data
         raise AssertionError(f"Unexpected kubectl_json command: {args}")
 
     def kubectl_jsonpath(self, args: list[str], jsonpath: str) -> str:
@@ -133,40 +170,52 @@ class InMemoryClusterAdapter:
         name = doc["metadata"]["name"]
         self.events.append(f"apply:{kind}:{name}")
         if kind == "PersistentVolumeClaim":
+            self.applied_manifests[name] = doc
             spec = doc["spec"]
-            # If an available retained PV exists, rebind to it (simulating Longhorn re-bind)
-            retained = next(
-                (
-                    pv_name
-                    for pv_name, pv in self.pvs.items()
-                    if pv["reclaimPolicy"] == "Retain" and "claimRef" not in pv
-                ),
-                None,
-            )
-            if retained is not None:
-                pv_name = retained
-                self.pvs[pv_name]["claimRef"] = {"name": name, "namespace": self.namespace}
+            if self.force_temp_pv_name is not None and name.endswith("-longhorn"):
+                pv_name = self.force_temp_pv_name
+            elif self.force_rebind_pv_name is not None and not name.endswith("-longhorn"):
+                pv_name = self.force_rebind_pv_name
+            elif "volumeName" in spec:
+                pv_name = spec["volumeName"]
+                pv = self.pvs[pv_name]
+                claim_ref = pv.get("claimRef")
+                if claim_ref is not None and claim_ref != {
+                    "namespace": self.namespace,
+                    "name": name,
+                }:
+                    raise RuntimeError(f"PV {pv_name} claimRef mismatch: {claim_ref}")
             else:
-                self._pv_seq += 1
-                pv_name = f"pv-{name}-{self._pv_seq}"
-                self.pvs[pv_name] = {
-                    "name": pv_name,
-                    "reclaimPolicy": "Delete",
-                    "claimRef": {"name": name, "namespace": self.namespace},
-                }
+                # Simulate matching pre-bound PV for (namespace, name), else dynamically provision
+                matched = next(
+                    (
+                        cand_name
+                        for cand_name, pv in self.pvs.items()
+                        if pv["reclaimPolicy"] == "Retain"
+                        and pv.get("claimRef") == {"namespace": self.namespace, "name": name}
+                    ),
+                    None,
+                )
+                if matched is not None:
+                    pv_name = matched
+                else:
+                    self._pv_seq += 1
+                    pv_name = f"pv-{name}-{self._pv_seq}"
+                    self.pvs[pv_name] = {
+                        "name": pv_name,
+                        "reclaimPolicy": "Delete",
+                        "claimRef": {"name": name, "namespace": self.namespace},
+                    }
             self.pvcs[name] = {
                 "metadata": doc["metadata"],
                 "spec": {**spec, "volumeName": pv_name},
                 "status": {"phase": "Bound"},
             }
         elif kind == "Pod":
+            self.applied_manifests[name] = doc
             self.pods[name] = doc
         else:
             raise AssertionError(f"Unexpected manifest kind: {kind}")
-
-    def delete_manifest(self, manifest: str) -> None:
-        doc = yaml.safe_load(manifest)
-        self.events.append(f"delete_manifest:{doc['kind']}:{doc['metadata']['name']}")
 
 
 class MigratePvcTests(unittest.TestCase):
@@ -295,6 +344,343 @@ class MigratePvcTests(unittest.TestCase):
 
         self.assertEqual(mp.list_pvc_for_deployment(cluster, "web"), ["web-pvc"])
         self.assertEqual(mp.list_pvc_for_sts(cluster, "db"), ["pgdata-db-0"])
+
+    def test_empty_pv_name_aborts_before_deleting_either_pvc(self) -> None:
+        cluster = InMemoryClusterAdapter("apps")
+        cluster.deployments["demo"] = {"status": {"readyReplicas": 1}}
+        cluster.add_pvc("demo-data", size="10Gi", sc="local-path")
+        cluster.force_temp_pv_name = ""
+
+        with self.assertRaisesRegex(RuntimeError, "volumeName"):
+            mp.migrate_pvc(
+                cluster,
+                "demo-data",
+                "deployment",
+                "demo",
+                target_size="10Gi",
+                target_sc="longhorn-low",
+                sleep_fn=lambda _: None,
+            )
+
+        self.assertIn("demo-data-longhorn", cluster.pvcs)
+        self.assertIn("demo-data", cluster.pvcs)
+        self.assertNotIn("kubectl:delete pvc demo-data-longhorn -n apps", cluster.events)
+        self.assertNotIn("kubectl:delete pvc demo-data -n apps", cluster.events)
+
+    def test_claim_ref_targets_specific_pvc_and_volume_name_is_pinned(self) -> None:
+        cluster = InMemoryClusterAdapter("apps")
+        cluster.deployments["demo"] = {"status": {"readyReplicas": 1}}
+        cluster.add_pvc("demo-data", size="10Gi", sc="local-path")
+
+        mp.migrate_pvc(
+            cluster,
+            "demo-data",
+            "deployment",
+            "demo",
+            target_size="10Gi",
+            target_sc="longhorn-low",
+            sleep_fn=lambda _: None,
+        )
+
+        migrated_pv = cluster.pvcs["demo-data"]["spec"]["volumeName"]
+        self.assertEqual(
+            cluster.pvs[migrated_pv]["claimRef"],
+            {"namespace": "apps", "name": "demo-data"},
+        )
+        # Ensure we replaced claimRef instead of removing it cluster-wide
+        self.assertFalse(any('"op":"remove"' in e for e in cluster.events))
+        self.assertFalse(any('"op": "remove"' in e for e in cluster.events))
+
+        # Temp PVC must not pin volumeName; recreated PVC must pin it to migrated_pv
+        self.assertNotIn("volumeName", cluster.applied_manifests["demo-data-longhorn"]["spec"])
+        self.assertEqual(
+            cluster.applied_manifests["demo-data"]["spec"]["volumeName"],
+            migrated_pv,
+        )
+
+        # Final verification must read PVC spec once, not twice via jsonpath
+        final_reads = [
+            e
+            for e in cluster.events
+            if e.startswith("kubectl_json:get pvc demo-data -n apps")
+            or (
+                e.startswith("kubectl_jsonpath:get pvc demo-data -n apps")
+                and not e.endswith(":{.status.phase}")
+            )
+        ]
+        # One initial read + one final read = 2 total
+        self.assertEqual(len(final_reads), 2)
+
+    def test_mismatched_final_pv_raises_error(self) -> None:
+        cluster = InMemoryClusterAdapter("apps")
+        cluster.deployments["demo"] = {"status": {"readyReplicas": 1}}
+        cluster.add_pvc("demo-data", size="10Gi", sc="local-path")
+        cluster.force_rebind_pv_name = "pv-stolen-by-other"
+
+        with self.assertRaisesRegex(RuntimeError, "pv-stolen-by-other"):
+            mp.migrate_pvc(
+                cluster,
+                "demo-data",
+                "deployment",
+                "demo",
+                target_size="10Gi",
+                target_sc="longhorn-low",
+                sleep_fn=lambda _: None,
+            )
+
+    def test_wait_pods_gone_waits_for_actual_pods_not_ready_replicas(self) -> None:
+        cluster = InMemoryClusterAdapter("apps")
+        cluster.deployments["demo"] = {
+            "spec": {"selector": {"matchLabels": {"app": "demo"}}},
+            "status": {"readyReplicas": 0},
+        }
+        cluster.pod_polls = [["demo-terminating-abc"], []]
+        sleeps: list[float] = []
+
+        mp._wait_pods_gone(
+            cluster, "apps", "demo", "deployment", timeout=10, sleep_fn=sleeps.append
+        )
+
+        self.assertEqual(len(sleeps), 1)
+        pod_checks = [e for e in cluster.events if e.startswith("kubectl:get pods -n apps")]
+        self.assertEqual(len(pod_checks), 2)
+        self.assertTrue(all("-l app=demo" in e for e in pod_checks))
+
+    def test_wait_pods_gone_raises_on_kubectl_error(self) -> None:
+        cluster = InMemoryClusterAdapter("apps")
+        cluster.deployments["demo"] = {
+            "spec": {"selector": {"matchLabels": {"app": "demo"}}},
+            "status": {"readyReplicas": 0},
+        }
+        cluster.get_pods_returncode = 1
+        cluster.get_pods_stderr = "forbidden"
+
+        with self.assertRaisesRegex(RuntimeError, "forbidden"):
+            mp._wait_pods_gone(
+                cluster, "apps", "demo", "deployment", timeout=10, sleep_fn=lambda _: None
+            )
+
+    def test_wait_pods_gone_raises_on_timeout_and_blocks_migration(self) -> None:
+        cluster = InMemoryClusterAdapter("apps")
+        cluster.deployments["demo"] = {
+            "spec": {"selector": {"matchLabels": {"app": "demo"}}},
+            "status": {"readyReplicas": 0},
+        }
+        cluster.add_pvc("demo-data", size="10Gi", sc="local-path")
+        cluster.pod_polls = [["demo-stuck-0"]]
+
+        with self.assertRaisesRegex(RuntimeError, "не остановились"):
+            mp._wait_pods_gone(
+                cluster, "apps", "demo", "deployment", timeout=0, sleep_fn=lambda _: None
+            )
+
+        cluster.get_pods_returncode = 1
+        cluster.get_pods_stderr = "api unavailable"
+        with self.assertRaisesRegex(RuntimeError, "api unavailable"):
+            mp.migrate_pvc(
+                cluster,
+                "demo-data",
+                "deployment",
+                "demo",
+                target_size="10Gi",
+                target_sc="longhorn-low",
+                sleep_fn=lambda _: None,
+            )
+        self.assertNotIn("apply:PersistentVolumeClaim:demo-data-longhorn", cluster.events)
+
+    def test_wait_pods_gone_raises_when_selector_missing(self) -> None:
+        cluster = InMemoryClusterAdapter("apps")
+        cluster.deployments["demo"] = {"spec": {}, "status": {"readyReplicas": 0}}
+
+        with self.assertRaisesRegex(RuntimeError, "selector"):
+            mp._wait_pods_gone(
+                cluster, "apps", "demo", "deployment", timeout=10, sleep_fn=lambda _: None
+            )
+
+    def test_migrator_pod_excludes_lost_and_found_and_preserves_dotfiles(self) -> None:
+        manifest = mp.build_migrator_pod_manifest("apps", "src-pvc", "dst-pvc")
+        pod = yaml.safe_load(manifest)
+        cmd = pod["spec"]["containers"][0]["command"]
+        self.assertEqual(cmd[:2], ["sh", "-c"])
+        script: str = cmd[2]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            dst = Path(tmp) / "dst"
+            src.mkdir()
+            dst.mkdir()
+            (src / "data.txt").write_text("hello")
+            (src / ".hidden").write_text("secret-dot")
+            (src / "..double").write_text("double-dot")
+            (src / "-dashfile").write_text("dash")
+            (src / "subdir").mkdir()
+            (src / "subdir" / "nested.txt").write_text("nested")
+            (src / "subdir" / "lost+found").mkdir()
+            (src / "subdir" / "lost+found" / "keep.txt").write_text("keep-nested")
+            (src / "lost+found").mkdir()
+            (src / "lost+found" / "ignore.txt").write_text("ignore-root")
+            os.symlink("/nonexistent-target", src / "dangling-link")
+
+            adapted = script.replace("/source", str(src)).replace("/destination", str(dst))
+            res = subprocess.run(["sh", "-c", adapted], check=True, capture_output=True, text=True)
+
+            self.assertIn("DONE", res.stdout)
+            self.assertFalse((dst / "lost+found").exists())
+            self.assertEqual((dst / "data.txt").read_text(), "hello")
+            self.assertEqual((dst / ".hidden").read_text(), "secret-dot")
+            self.assertEqual((dst / "..double").read_text(), "double-dot")
+            self.assertEqual((dst / "-dashfile").read_text(), "dash")
+            self.assertEqual((dst / "subdir" / "nested.txt").read_text(), "nested")
+            self.assertEqual(
+                (dst / "subdir" / "lost+found" / "keep.txt").read_text(), "keep-nested"
+            )
+            self.assertTrue((dst / "dangling-link").is_symlink())
+            self.assertEqual(os.readlink(dst / "dangling-link"), "/nonexistent-target")
+
+    def test_migrator_pod_uses_workload_security_context_and_supports_root(self) -> None:
+        cluster = InMemoryClusterAdapter("apps")
+        cluster.deployments["grafana"] = {
+            "spec": {
+                "selector": {"matchLabels": {"app": "grafana"}},
+                "template": {
+                    "spec": {
+                        "securityContext": {"runAsUser": 472, "fsGroup": 472},
+                        "containers": [{"name": "grafana"}],
+                    }
+                },
+            },
+            "status": {"readyReplicas": 1},
+        }
+        cluster.add_pvc("grafana-data", size="10Gi", sc="local-path")
+
+        mp.migrate_pvc(
+            cluster,
+            "grafana-data",
+            "deployment",
+            "grafana",
+            target_size="10Gi",
+            target_sc="longhorn-low",
+            sleep_fn=lambda _: None,
+        )
+
+        sc = cluster.applied_manifests[mp.MIGRATOR_POD]["spec"]["securityContext"]
+        self.assertTrue(sc["runAsNonRoot"])
+        self.assertEqual(sc["runAsUser"], 472)
+        self.assertEqual(sc["runAsGroup"], 472)
+        self.assertEqual(sc["fsGroup"], 472)
+
+        # Explicit overrides win and root UID sets runAsNonRoot=False
+        root_pod = yaml.safe_load(
+            mp.build_migrator_pod_manifest(
+                "apps", "src", "dst", run_as_user=0, run_as_group=0, fs_group=0
+            )
+        )
+        root_sc = root_pod["spec"]["securityContext"]
+        self.assertFalse(root_sc["runAsNonRoot"])
+        self.assertEqual(root_sc["runAsUser"], 0)
+        self.assertEqual(root_sc["runAsGroup"], 0)
+        self.assertEqual(root_sc["fsGroup"], 0)
+
+        # Explicit container-level securityContext fallback for the container mounting the PVC
+        cluster2 = InMemoryClusterAdapter("apps")
+        cluster2.deployments["upsnap"] = {
+            "spec": {
+                "selector": {"matchLabels": {"app": "upsnap"}},
+                "template": {
+                    "spec": {
+                        "volumes": [
+                            {"name": "data", "persistentVolumeClaim": {"claimName": "upsnap-data"}}
+                        ],
+                        "containers": [
+                            {
+                                "name": "upsnap",
+                                "securityContext": {"runAsUser": 101, "runAsGroup": 102},
+                                "volumeMounts": [{"name": "data", "mountPath": "/data"}],
+                            }
+                        ],
+                    }
+                },
+            },
+            "status": {"readyReplicas": 1},
+        }
+        cluster2.add_pvc("upsnap-data", size="5Gi", sc="local-path")
+        mp.migrate_pvc(
+            cluster2,
+            "upsnap-data",
+            "deployment",
+            "upsnap",
+            target_size="5Gi",
+            target_sc="longhorn-low",
+            sleep_fn=lambda _: None,
+        )
+        sc2 = cluster2.applied_manifests[mp.MIGRATOR_POD]["spec"]["securityContext"]
+        self.assertTrue(sc2["runAsNonRoot"])
+        self.assertEqual(sc2["runAsUser"], 101)
+        self.assertEqual(sc2["runAsGroup"], 102)
+        self.assertEqual(sc2["fsGroup"], 102)
+
+    def test_list_pvc_for_sts_works_when_replicas_zero(self) -> None:
+        cluster = InMemoryClusterAdapter("apps")
+        cluster.statefulsets["db"] = {
+            "spec": {
+                "replicas": 0,
+                "volumeClaimTemplates": [{"metadata": {"name": "pgdata"}}],
+            }
+        }
+        cluster.add_pvc("pgdata-db-10")
+        cluster.add_pvc("pgdata-db-0")
+        cluster.add_pvc("pgdata-db-2")
+        cluster.add_pvc("pgdata-db-backup-0")
+
+        self.assertEqual(
+            mp.list_pvc_for_sts(cluster, "db"),
+            ["pgdata-db-0", "pgdata-db-2", "pgdata-db-10"],
+        )
+
+    def test_validate_size_rejects_zero_sizes(self) -> None:
+        for bad in ("0Gi", "0Mi", "0Ki", "0Ti", "00Gi"):
+            with self.subTest(size=bad):
+                self.assertFalse(mp.validate_size(bad))
+        cluster = InMemoryClusterAdapter("apps")
+        cluster.add_pvc("demo-data", size="10Gi", sc="local-path")
+        with self.assertRaisesRegex(RuntimeError, "Некорректный размер PVC"):
+            mp.migrate_pvc(
+                cluster,
+                "demo-data",
+                "deployment",
+                "demo",
+                target_size="0Gi",
+                sleep_fn=lambda _: None,
+            )
+        self.assertFalse(any(e.startswith("kubectl:scale") for e in cluster.events))
+
+    def test_unused_helpers_removed(self) -> None:
+        self.assertFalse(hasattr(mp, "print_panel"))
+        self.assertFalse(hasattr(mp.SubprocessKubectlAdapter, "delete_manifest"))
+        self.assertFalse(hasattr(mp.ClusterPort, "delete_manifest"))
+
+    def test_source_pvc_data_avoids_duplicate_spec_read(self) -> None:
+        cluster = InMemoryClusterAdapter("apps")
+        cluster.deployments["demo"] = {"status": {"readyReplicas": 1}}
+        cluster.add_pvc("demo-data", size="10Gi", sc="local-path")
+        source_pvc_data = cluster.pvcs["demo-data"]
+
+        mp.migrate_pvc(
+            cluster,
+            "demo-data",
+            "deployment",
+            "demo",
+            target_size="10Gi",
+            target_sc="longhorn-low",
+            source_pvc_data=source_pvc_data,
+            sleep_fn=lambda _: None,
+        )
+
+        pvc_json_reads = [
+            e for e in cluster.events if e.startswith("kubectl_json:get pvc demo-data -n apps")
+        ]
+        # Only the final verification read; initial source PVC spec was passed in.
+        self.assertEqual(len(pvc_json_reads), 1)
 
 
 if __name__ == "__main__":
