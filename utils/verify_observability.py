@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,34 @@ LONGHORN_INVENTORY_REQUIRED_STATES: dict[str, tuple[str, ...]] = {
     "longhorn_volume_robustness": ("healthy", "degraded", "faulted"),
     "longhorn_volume_state": ("attached", "detached"),
 }
+ALERT_INHIBITION_PAIRS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    (
+        "LonghornVolumeActualSpaceCritical",
+        "LonghornVolumeActualSpaceWarning",
+        ("namespace", "volume"),
+    ),
+    (
+        "LonghornDiskStorageCritical",
+        "LonghornDiskStorageWarning",
+        ("namespace", "node", "disk"),
+    ),
+    (
+        "LonghornNodeStorageCritical",
+        "LonghornNodeStorageWarning",
+        ("namespace", "node"),
+    ),
+    ("LonghornVolumeFault", "LonghornVolumeDegraded", ("namespace", "volume")),
+    ("QingpingCriticallyHighCO2", "QingpingHighCO2", ("namespace", "device_name")),
+    ("QingpingCriticalPM25", "QingpingHighPM25", ("namespace", "device_name")),
+    ("QingpingBatteryCritical", "QingpingBatteryLow", ("namespace", "device_name")),
+)
+LONGHORN_SNAPSHOT_AWARE_ALERTS = frozenset(
+    {"LonghornVolumeActualSpaceWarning", "LonghornVolumeActualSpaceCritical"}
+)
+_AM_MATCHER_RE = re.compile(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*(=~|!~|!=|=)\s*(.*)\s*")
+_ABSENT_READY_RE = re.compile(
+    r'absent\(\s*longhorn_node_status\{\s*condition\s*=\s*"ready"\s*\}\s*\)'
+)
 
 
 def _iter_manifest_files(repo_root: Path) -> list[Path]:
@@ -340,7 +369,84 @@ def _verify_dashboard_configmap(
             _check_longhorn_dashboard(dashboard, top_panels, all_panels, label, errors)
 
 
-def _verify_prometheus_rule(doc: dict[str, Any], rel_path: str, errors: list[str]) -> None:
+def _parse_am_matcher(raw: str) -> tuple[str, str, str] | None:
+    match = _AM_MATCHER_RE.fullmatch(raw)
+    if not match:
+        return None
+    name, op, value = match.groups()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+        value = value[1:-1]
+    return name, op, value
+
+
+def _labels_match_am_matchers(labels: dict[str, str], matchers: list[Any]) -> bool:
+    for item in matchers:
+        if not isinstance(item, str):
+            return False
+        parsed = _parse_am_matcher(item)
+        if parsed is None:
+            return False
+        name, op, expected = parsed
+        actual = labels.get(name, "")
+        if op == "=" and actual != expected:
+            return False
+        if op == "!=" and actual == expected:
+            return False
+        if op == "=~" and re.fullmatch(expected, actual) is None:
+            return False
+        if op == "!~" and re.fullmatch(expected, actual) is not None:
+            return False
+    return True
+
+
+def _check_alert_inhibition_pairs(
+    alerts_by_name: dict[str, str],
+    inhibit_rules: list[dict[str, Any]],
+    errors: list[str],
+) -> None:
+    for crit_name, warn_name, required_equal in ALERT_INHIBITION_PAIRS:
+        if crit_name not in alerts_by_name or warn_name not in alerts_by_name:
+            continue
+        source = {"alertname": crit_name, "severity": alerts_by_name[crit_name]}
+        target = {"alertname": warn_name, "severity": alerts_by_name[warn_name]}
+        matched_rule_missing_scope: list[str] | None = None
+        covered = False
+        for rule in inhibit_rules:
+            src_matchers = rule.get("source_matchers")
+            tgt_matchers = rule.get("target_matchers")
+            equal = rule.get("equal")
+            if not isinstance(src_matchers, list) or not isinstance(tgt_matchers, list):
+                continue
+            if not _labels_match_am_matchers(source, src_matchers):
+                continue
+            if not _labels_match_am_matchers(target, tgt_matchers):
+                continue
+            equal_set = {str(lbl) for lbl in equal} if isinstance(equal, list) else set()
+            missing = [lbl for lbl in required_equal if lbl not in equal_set]
+            if not missing:
+                covered = True
+                break
+            if matched_rule_missing_scope is None:
+                matched_rule_missing_scope = missing
+        if not covered:
+            if matched_rule_missing_scope is not None:
+                errors.append(
+                    f"Alertmanager inhibit_rules for {crit_name} -> {warn_name} missing "
+                    f"equal label(s): {', '.join(matched_rule_missing_scope)}"
+                )
+            else:
+                errors.append(
+                    f"Alertmanager inhibit_rules do not inhibit {warn_name} when "
+                    f"{crit_name} is firing (required equal: {', '.join(required_equal)})"
+                )
+
+
+def _verify_prometheus_rule(
+    doc: dict[str, Any],
+    rel_path: str,
+    errors: list[str],
+    alerts_by_name: dict[str, str],
+) -> None:
     metadata = doc.get("metadata")
     if not isinstance(metadata, dict):
         errors.append(f"{rel_path}: PrometheusRule missing metadata")
@@ -387,12 +493,36 @@ def _verify_prometheus_rule(doc: dict[str, Any], rel_path: str, errors: list[str
             if not isinstance(annotations, dict) or not annotations.get("summary"):
                 errors.append(f"{label}: alert {alert_name} missing annotations.summary")
 
+            if isinstance(severity, str):
+                alerts_by_name[alert_name] = severity
+            expr = " ".join(str(rule.get("expr") or "").split())
+            if alert_name == "LonghornNodeDown":
+                if "absent(longhorn_node_count_total)" not in expr or not _ABSENT_READY_RE.search(
+                    expr
+                ):
+                    errors.append(
+                        f"{label}: alert LonghornNodeDown must include absent() coverage for "
+                        'longhorn_node_count_total and longhorn_node_status{condition="ready"}'
+                    )
+            elif alert_name in LONGHORN_SNAPSHOT_AWARE_ALERTS and (
+                "longhorn_snapshot_actual_size_bytes" not in expr
+                or "group_left" not in expr
+                or "clamp_min(" not in expr
+            ):
+                errors.append(
+                    f"{label}: alert {alert_name} must subtract "
+                    "longhorn_snapshot_actual_size_bytes with group_left and clamp_min()"
+                )
+
 
 def verify_observability(repo_root: Path) -> list[str]:
     """Verify all Grafana dashboard ConfigMaps and PrometheusRule manifests under clusters/."""
     errors: list[str] = []
     dashboards_found = 0
     rules_found = 0
+    alerts_by_name: dict[str, str] = {}
+    inhibit_rules: list[dict[str, Any]] = []
+    has_alertmanager_hr = False
 
     for path in _iter_manifest_files(repo_root):
         rel_path = str(path.relative_to(repo_root))
@@ -417,7 +547,23 @@ def verify_observability(repo_root: Path) -> list[str]:
                 _verify_dashboard_configmap(doc, rel_path, errors)
             elif kind == "PrometheusRule":
                 rules_found += 1
-                _verify_prometheus_rule(doc, rel_path, errors)
+                _verify_prometheus_rule(doc, rel_path, errors, alerts_by_name)
+            elif (
+                kind == "HelmRelease"
+                and isinstance(metadata, dict)
+                and metadata.get("name") == "kube-prometheus-stack"
+            ):
+                has_alertmanager_hr = True
+                spec = doc.get("spec")
+                values = spec.get("values") if isinstance(spec, dict) else None
+                am = values.get("alertmanager") if isinstance(values, dict) else None
+                am_cfg = am.get("config") if isinstance(am, dict) else None
+                raw_inhibit = am_cfg.get("inhibit_rules") if isinstance(am_cfg, dict) else None
+                if isinstance(raw_inhibit, list):
+                    inhibit_rules.extend(r for r in raw_inhibit if isinstance(r, dict))
+
+    if has_alertmanager_hr:
+        _check_alert_inhibition_pairs(alerts_by_name, inhibit_rules, errors)
 
     if dashboards_found == 0:
         errors.append("no grafana_dashboard ConfigMaps discovered under clusters/")
