@@ -102,8 +102,10 @@ def _is_sops_encrypted(value: Any) -> bool:
 def _has_unencrypted_secret_data(doc: dict[str, Any]) -> bool:
     for field_name in ("data", "stringData"):
         section = doc.get(field_name)
-        if not isinstance(section, dict):
+        if section is None:
             continue
+        if not isinstance(section, dict):
+            return True
         for value in section.values():
             if value is None or value == "":
                 continue

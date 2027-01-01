@@ -308,7 +308,20 @@ class SharedValidatorTests(unittest.TestCase):
                 "  prune: true\n"
                 "  sourceRef:\n"
                 "    kind: GitRepository\n"
-                "    name: flux-private\n",
+                "    name: flux-private\n"
+                "---\n"
+                "apiVersion: kustomize.toolkit.fluxcd.io/v1\n"
+                "kind: Kustomization\n"
+                "metadata:\n"
+                "  name: oci-source\n"
+                "  namespace: flux-system\n"
+                "spec:\n"
+                "  interval: 10m\n"
+                "  path: ./clusters/demo/missing-oci-path\n"
+                "  prune: true\n"
+                "  sourceRef:\n"
+                "    kind: OCIRepository\n"
+                "    name: flux-system\n",
                 encoding="utf-8",
             )
 
@@ -339,6 +352,40 @@ class SharedValidatorTests(unittest.TestCase):
             result = _run_script(VALIDATE_FLUX_SCRIPT, cwd=root)
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("missing path", result.stderr)
+
+    def test_validate_flux_fails_closed_on_malformed_yaml(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            infra = root / "clusters/demo/infra"
+            infra.mkdir(parents=True)
+            (infra / "cm.yaml").write_text(
+                "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: infra\n",
+                encoding="utf-8",
+            )
+
+            stages_dir = root / "clusters/demo/kustomizations"
+            stages_dir.mkdir(parents=True)
+            (stages_dir / "valid.yaml").write_text(
+                "apiVersion: kustomize.toolkit.fluxcd.io/v1\n"
+                "kind: Kustomization\n"
+                "metadata:\n"
+                "  name: infra\n"
+                "  namespace: flux-system\n"
+                "spec:\n"
+                "  interval: 10m\n"
+                "  path: ./clusters/demo/infra\n"
+                "  prune: true\n"
+                "  sourceRef:\n"
+                "    kind: GitRepository\n"
+                "    name: flux-system\n",
+                encoding="utf-8",
+            )
+            (stages_dir / "broken.yaml").write_text(
+                "metadata:\n  name: [unterminated\n",
+                encoding="utf-8",
+            )
+            result = _run_script(VALIDATE_FLUX_SCRIPT, cwd=root)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_pre_commit_hooks_cover_cluster_manifests_and_capital_k_kustomization(
         self,
@@ -389,7 +436,11 @@ class SharedValidatorTests(unittest.TestCase):
 class TruffleHogPrePushTests(unittest.TestCase):
     @staticmethod
     def _clean_git_env() -> dict[str, str]:
-        return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        return {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith("GIT_") and k != "PRE_COMMIT_FROM_REF"
+        }
 
     def _git(self, repo: Path, *args: str) -> str:
         proc = subprocess.run(
@@ -407,7 +458,12 @@ class TruffleHogPrePushTests(unittest.TestCase):
         self._git(path, "config", "user.name", "Test User")
         self._git(path, "config", "user.email", "test@example.com")
 
-    def _make_stub_trufflehog(self, root: Path) -> tuple[Path, Path]:
+    def _run_trufflehog_stub(
+        self,
+        root: Path,
+        repo: Path,
+        extra_env: dict[str, str] | None = None,
+    ) -> list[str]:
         args_file = root / "trufflehog-args.txt"
         stub = root / "fake-trufflehog.sh"
         stub.write_text(
@@ -415,7 +471,13 @@ class TruffleHogPrePushTests(unittest.TestCase):
             encoding="utf-8",
         )
         stub.chmod(0o755)
-        return stub, args_file
+        env = self._clean_git_env()
+        env["TRUFFLEHOG_BIN"] = str(stub)
+        if extra_env:
+            env.update(extra_env)
+        result = _run_script(TRUFFLEHOG_PRE_PUSH_SCRIPT, cwd=repo, env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return args_file.read_text(encoding="utf-8").splitlines()
 
     def test_scans_all_commits_since_upstream_merge_base(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -442,14 +504,53 @@ class TruffleHogPrePushTests(unittest.TestCase):
             self._git(repo, "add", ".")
             self._git(repo, "commit", "-m", "feat: third")
 
-            stub, args_file = self._make_stub_trufflehog(root)
-            env = self._clean_git_env()
-            env["TRUFFLEHOG_BIN"] = str(stub)
-            result = _run_script(TRUFFLEHOG_PRE_PUSH_SCRIPT, cwd=repo, env=env)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(
-                args_file.read_text(encoding="utf-8").splitlines(),
+                self._run_trufflehog_stub(root, repo),
                 ["git", "file://.", "--since-commit", base_sha, "--fail"],
+            )
+
+    def test_scans_all_commits_on_new_branch_without_upstream(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            origin = root / "origin.git"
+            origin.mkdir()
+            self._git(origin, "init", "--bare", "-b", "main")
+
+            repo = root / "repo"
+            self._init_repo(repo)
+            self._git(repo, "remote", "add", "origin", str(origin))
+
+            (repo / "file.txt").write_text("base\n", encoding="utf-8")
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-m", "chore: base")
+            base_sha = self._git(repo, "rev-parse", "HEAD")
+            self._git(repo, "push", "-u", "origin", "main")
+
+            self._git(repo, "checkout", "-b", "feat/new-branch")
+            (repo / "file.txt").write_text("branch commit 1\n", encoding="utf-8")
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-m", "feat: first on branch")
+            first_branch_sha = self._git(repo, "rev-parse", "HEAD")
+
+            (repo / "file.txt").write_text("branch commit 2\n", encoding="utf-8")
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-m", "feat: second on branch")
+
+            self.assertEqual(
+                self._run_trufflehog_stub(
+                    root,
+                    repo,
+                    extra_env={"PRE_COMMIT_FROM_REF": "0" * 40},
+                ),
+                ["git", "file://.", "--since-commit", base_sha, "--fail"],
+            )
+            self.assertEqual(
+                self._run_trufflehog_stub(
+                    root,
+                    repo,
+                    extra_env={"PRE_COMMIT_FROM_REF": first_branch_sha},
+                ),
+                ["git", "file://.", "--since-commit", first_branch_sha, "--fail"],
             )
 
     def test_falls_back_to_head_parent_when_no_upstream(self) -> None:
@@ -467,13 +568,8 @@ class TruffleHogPrePushTests(unittest.TestCase):
             self._git(repo, "add", ".")
             self._git(repo, "commit", "-m", "feat: second")
 
-            stub, args_file = self._make_stub_trufflehog(root)
-            env = self._clean_git_env()
-            env["TRUFFLEHOG_BIN"] = str(stub)
-            result = _run_script(TRUFFLEHOG_PRE_PUSH_SCRIPT, cwd=repo, env=env)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(
-                args_file.read_text(encoding="utf-8").splitlines(),
+                self._run_trufflehog_stub(root, repo),
                 ["git", "file://.", "--since-commit", first_sha, "--fail"],
             )
 
@@ -487,13 +583,8 @@ class TruffleHogPrePushTests(unittest.TestCase):
             self._git(repo, "add", ".")
             self._git(repo, "commit", "-m", "chore: initial")
 
-            stub, args_file = self._make_stub_trufflehog(root)
-            env = self._clean_git_env()
-            env["TRUFFLEHOG_BIN"] = str(stub)
-            result = _run_script(TRUFFLEHOG_PRE_PUSH_SCRIPT, cwd=repo, env=env)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(
-                args_file.read_text(encoding="utf-8").splitlines(),
+                self._run_trufflehog_stub(root, repo),
                 ["git", "file://.", "--fail"],
             )
 
