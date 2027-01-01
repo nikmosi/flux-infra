@@ -88,7 +88,7 @@ class VerifyObservabilityTests(unittest.TestCase):
             root = Path(tmp)
             _write_yaml(root / "clusters/apps/dash.yaml", _valid_dashboard_cm())
             _write_yaml(root / "clusters/apps/alerts.yaml", _valid_prometheus_rule())
-            self.assertEqual(verify_observability(root, private-workload=False), [])
+            self.assertEqual(verify_observability(root), [])
 
     def test_catches_missing_substitute_disabled(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -98,7 +98,7 @@ class VerifyObservabilityTests(unittest.TestCase):
                 _valid_dashboard_cm(substitute_disabled=False),
             )
             _write_yaml(root / "clusters/apps/alerts.yaml", _valid_prometheus_rule())
-            errors = verify_observability(root, private-workload=False)
+            errors = verify_observability(root)
             self.assertTrue(any("substitute: disabled" in e for e in errors), errors)
 
     def test_catches_panel_grid_overlap_and_duplicate_id(self) -> None:
@@ -120,7 +120,7 @@ class VerifyObservabilityTests(unittest.TestCase):
             ]
             _write_yaml(root / "clusters/apps/dash.yaml", _valid_dashboard_cm(panels=overlapping))
             _write_yaml(root / "clusters/apps/alerts.yaml", _valid_prometheus_rule())
-            errors = verify_observability(root, private-workload=False)
+            errors = verify_observability(root)
             self.assertTrue(any("duplicate panel IDs" in e for e in errors), errors)
             self.assertTrue(any("grid overlap" in e for e in errors), errors)
 
@@ -151,7 +151,7 @@ class VerifyObservabilityTests(unittest.TestCase):
             ]
             _write_yaml(root / "clusters/apps/dash.yaml", _valid_dashboard_cm(panels=bad_table))
             _write_yaml(root / "clusters/apps/alerts.yaml", _valid_prometheus_rule())
-            errors = verify_observability(root, private-workload=False)
+            errors = verify_observability(root)
             self.assertTrue(any("reducer list" in e for e in errors), errors)
             self.assertTrue(any("missing 'mode'" in e for e in errors), errors)
 
@@ -163,21 +163,10 @@ class VerifyObservabilityTests(unittest.TestCase):
                 root / "clusters/apps/alerts.yaml",
                 _valid_prometheus_rule(severity="debug", include_for=False, include_summary=False),
             )
-            errors = verify_observability(root, private-workload=False)
+            errors = verify_observability(root)
             self.assertTrue(any("missing 'for'" in e for e in errors), errors)
             self.assertTrue(any("invalid severity" in e for e in errors), errors)
             self.assertTrue(any("annotations.summary" in e for e in errors), errors)
-
-    def private-workload(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            _write_yaml(
-                root / "clusters/apps/private-workload-dashboard.yaml",
-                _valid_dashboard_cm(name="private-workload-dashboard"),
-            )
-            _write_yaml(root / "clusters/apps/alerts.yaml", _valid_prometheus_rule())
-            errors = verify_observability(root, private-workload=True)
-            self.assertTrue(any("diverges from utils/private-workload.py" in e for e in errors))
 
 
 if __name__ == "__main__":

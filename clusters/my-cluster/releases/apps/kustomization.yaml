@@ -38,7 +38,6 @@ resources:
 - pvcs.yaml
 - rabbitmq-topology.yaml
 - rabbitmq.yaml
-- private-workload.yaml
 - renovate.yaml
 - supersync.yaml
 - twitch-bot.yaml
@@ -46,10 +45,7 @@ resources:
 - immich-postgres.yaml
 - upsnap.yaml
 - vaultwarden.yaml
-- private-workload.yaml
-- private-workload-dashboard.yaml
 - xinfra-launcher.yaml
-- private-workload.yaml
 - zot.yaml
 configMapGenerator:
 - name: forgejo-custom-templates

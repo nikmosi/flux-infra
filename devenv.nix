@@ -77,7 +77,7 @@ in
       enable = true;
       name = "Observability manifests";
       entry = "validate-observability";
-      files = "^(clusters/my-cluster/releases/apps/.*\\.ya?ml|utils/(private-workload|verify_observability)\\.py)$";
+      files = "^(clusters/my-cluster/releases/apps/.*\\.ya?ml|utils/verify_observability\\.py)$";
       excludes = [ "^.*\\.enc\\.ya?ml$" ];
       pass_filenames = false;
     };

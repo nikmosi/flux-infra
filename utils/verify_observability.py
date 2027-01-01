@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deep in-process verifier for Flux Grafana dashboards, PrometheusRules, and generator parity."""
+"""Deep in-process verifier for Flux Grafana dashboards and PrometheusRules."""
 
 from __future__ import annotations
 
@@ -11,29 +11,6 @@ from typing import Any
 import yaml
 
 VALID_ALERT_SEVERITIES = frozenset({"warning", "critical"})
-
-private-workload = frozenset({"instance", "interface", "container", "log_search"})
-private-workload = (
-    ("node_uname_info", "up{"),
-    ("private-workload.service",),
-    ("docker.service",),
-    ("prometheus.scrape.cadvisor", "container_last_seen"),
-    ("container_cpu_usage_seconds_total",),
-    ("container_memory_working_set_bytes",),
-    ("container_memory_usage_bytes",),
-    ("container_network_receive_bytes_total",),
-    ('interface!="lo"',),
-    ("node_load1",),
-    ("Tcp_RetransSegs",),
-    ("node_network_receive_bytes_total",),
-    ("node_network_transmit_bytes_total",),
-    ("node_nf_conntrack_entries",),
-    ("systemd-journal", "instance="),
-    ('job="docker"',),
-    ("container=~",),
-    ('container!="cadvisor"',),
-    ("line_format",),
-)
 
 LONGHORN_REQUIRED_VARS = frozenset(
     {"datasource", "namespace", "pvc", "pv_name", "recurring_job", "stale_after"}
@@ -47,21 +24,6 @@ LONGHORN_REQUIRED_EXPRS = (
     ("longhorn_volume_robustness",),
     ("longhorn_volume_actual_size_bytes",),
     ("longhorn_volume_capacity_bytes",),
-)
-
-private-workload = frozenset(
-    {
-        "private-workload",
-        "private-workload",
-        "private-workload",
-        "private-workload",
-        "private-workload",
-        "private-workload",
-        "private-workload",
-        "private-workload",
-        "private-workload",
-        "private-workload",
-    }
 )
 
 
@@ -167,56 +129,6 @@ def _check_table_scenes_safety(panels: list[dict[str, Any]], label: str, errors:
                             )
 
 
-def private-workload(
-    dashboard: dict[str, Any],
-    top_panels: list[dict[str, Any]],
-    all_panels: list[dict[str, Any]],
-    label: str,
-    errors: list[str],
-    *,
-    check_parity: bool,
-) -> None:
-    title = str(dashboard.get("title", ""))
-    if "VPS" not in title:
-        errors.append(f"{label}: title should mention VPS, got {title!r}")
-
-    templating = dashboard.get("templating", {}).get("list", [])
-    var_names = {v.get("name") for v in templating if isinstance(v, dict)}
-    missing_vars = private-workload - var_names
-    if missing_vars:
-        errors.append(f"{label}: missing template variables {sorted(missing_vars)}")
-
-    interface_var = next(
-        (v for v in templating if isinstance(v, dict) and v.get("name") == "interface"),
-        None,
-    )
-    if interface_var is not None:
-        regex = str(interface_var.get("regex", ""))
-        if "enp" not in regex or "eth" not in regex:
-            errors.append(f"{label}: interface variable regex must filter enp/eth, got {regex!r}")
-
-    if len(top_panels) < 20:
-        errors.append(f"{label}: expected at least 20 panels, got {len(top_panels)}")
-
-    all_exprs = _collect_all_exprs(all_panels)
-    for alternatives in private-workload:
-        if not any(token in all_exprs for token in alternatives):
-            errors.append(f"{label}: missing required query matching {' or '.join(alternatives)}")
-
-    if check_parity:
-        utils_dir = str(Path(__file__).resolve().parent)
-        if utils_dir not in sys.path:
-            sys.path.insert(0, utils_dir)
-        import private-workload
-
-        generated = private-workload.build_dashboard()
-        if dashboard != generated:
-            errors.append(
-                f"{label}: committed dashboard JSON diverges from "
-                f"utils/private-workload.py output"
-            )
-
-
 def _check_longhorn_dashboard(
     dashboard: dict[str, Any],
     top_panels: list[dict[str, Any]],
@@ -258,8 +170,6 @@ def _verify_dashboard_configmap(
     doc: dict[str, Any],
     rel_path: str,
     errors: list[str],
-    *,
-    private-workload: bool,
 ) -> None:
     metadata = doc.get("metadata")
     if not isinstance(metadata, dict):
@@ -325,43 +235,8 @@ def _verify_dashboard_configmap(
 
         _check_table_scenes_safety(all_panels, label, errors)
 
-        if name == "private-workload-dashboard":
-            private-workload(
-                dashboard, top_panels, all_panels, label, errors, check_parity=private-workload
-            )
-        elif name == "longhorn-grafana-dashboard":
+        if name == "longhorn-grafana-dashboard":
             _check_longhorn_dashboard(dashboard, top_panels, all_panels, label, errors)
-
-
-def private-workload(groups: list[dict[str, Any]], label: str, errors: list[str]) -> None:
-    vps_group = next((g for g in groups if g.get("name") == "private-workload"), None)
-    if vps_group is None:
-        errors.append(f"{label}: rule group 'private-workload' not found")
-        return
-
-    rules = [r for r in vps_group.get("rules", []) if isinstance(r, dict)]
-    rules_by_name = {str(r.get("alert")): r for r in rules if "alert" in r}
-    missing = private-workload - set(rules_by_name)
-    if missing:
-        errors.append(f"{label}: missing expected VPS alerts {sorted(missing)}")
-
-    cadvisor = rules_by_name.get("private-workload")
-    if cadvisor is not None:
-        expr = str(cadvisor.get("expr", ""))
-        if 'id="/"' not in expr:
-            errors.append(f'{label}: private-workload must filter root cgroup id="/"')
-        if "[24h:1m]" in expr:
-            errors.append(f"{label}: private-workload must not use [24h:1m]")
-        if "timestamp(" not in expr or "[24h:5m]" not in expr:
-            errors.append(f"{label}: private-workload must use timestamp() with [24h:5m]")
-
-    node_down = rules_by_name.get("private-workload")
-    if node_down is not None:
-        expr = str(node_down.get("expr", ""))
-        if "[24h:1m]" in expr:
-            errors.append(f"{label}: private-workload must not use [24h:1m]")
-        if "timestamp(" not in expr or "[24h:5m]" not in expr:
-            errors.append(f"{label}: private-workload must use timestamp() with [24h:5m]")
 
 
 def _verify_prometheus_rule(doc: dict[str, Any], rel_path: str, errors: list[str]) -> None:
@@ -411,11 +286,8 @@ def _verify_prometheus_rule(doc: dict[str, Any], rel_path: str, errors: list[str
             if not isinstance(annotations, dict) or not annotations.get("summary"):
                 errors.append(f"{label}: alert {alert_name} missing annotations.summary")
 
-    if name == "private-workload":
-        private-workload(groups, label, errors)
 
-
-def verify_observability(repo_root: Path, *, private-workload: bool = True) -> list[str]:
+def verify_observability(repo_root: Path) -> list[str]:
     """Verify all Grafana dashboard ConfigMaps and PrometheusRule manifests under clusters/."""
     errors: list[str] = []
     dashboards_found = 0
@@ -441,9 +313,7 @@ def verify_observability(repo_root: Path, *, private-workload: bool = True) -> l
                 and labels.get("grafana_dashboard") == "1"
             ):
                 dashboards_found += 1
-                _verify_dashboard_configmap(
-                    doc, rel_path, errors, private-workload=private-workload
-                )
+                _verify_dashboard_configmap(doc, rel_path, errors)
             elif kind == "PrometheusRule":
                 rules_found += 1
                 _verify_prometheus_rule(doc, rel_path, errors)
