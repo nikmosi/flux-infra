@@ -168,6 +168,95 @@ class VerifyObservabilityTests(unittest.TestCase):
             self.assertTrue(any("invalid severity" in e for e in errors), errors)
             self.assertTrue(any("annotations.summary" in e for e in errors), errors)
 
+    def test_catches_legacy_longhorn_robustness_label(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            panels = [
+                {
+                    "id": 1,
+                    "type": "stat",
+                    "title": "Healthy Volumes",
+                    "gridPos": {"x": 0, "y": 1, "w": 3, "h": 3},
+                    "targets": [
+                        {
+                            "expr": 'count(longhorn_volume_robustness{robustness="healthy"} == 1)'
+                        }
+                    ],
+                },
+                {
+                    "id": 2,
+                    "type": "stat",
+                    "title": "Degraded Volumes",
+                    "gridPos": {"x": 3, "y": 1, "w": 3, "h": 3},
+                    "targets": [
+                        {
+                            "expr": 'count(longhorn_volume_robustness{state="degraded"} == 1)'
+                        }
+                    ],
+                },
+                {
+                    "id": 3,
+                    "type": "stat",
+                    "title": "Fault Volumes",
+                    "gridPos": {"x": 6, "y": 1, "w": 3, "h": 3},
+                    "targets": [
+                        {
+                            "expr": 'count(longhorn_volume_robustness{state="faulted"} == 1)'
+                        }
+                    ],
+                },
+                {
+                    "id": 4,
+                    "type": "timeseries",
+                    "title": "Other Metrics",
+                    "gridPos": {"x": 0, "y": 5, "w": 12, "h": 6},
+                    "targets": [
+                        {"expr": "longhorn_node_storage_capacity_bytes"},
+                        {"expr": "longhorn_node_storage_usage_bytes"},
+                        {"expr": "longhorn_volume_read_throughput"},
+                        {"expr": "longhorn_volume_read_iops"},
+                        {"expr": "longhorn_volume_read_latency"},
+                        {"expr": "longhorn_volume_actual_size_bytes"},
+                        {"expr": "longhorn_volume_capacity_bytes"},
+                    ],
+                },
+            ]
+            dashboard = {
+                "title": "Longhorn",
+                "graphTooltip": 1,
+                "refresh": "30s",
+                "templating": {
+                    "list": [
+                        {"name": n}
+                        for n in (
+                            "datasource",
+                            "namespace",
+                            "pvc",
+                            "pv_name",
+                            "recurring_job",
+                            "stale_after",
+                        )
+                    ]
+                },
+                "panels": panels,
+            }
+            cm = {
+                "apiVersion": "v1",
+                "kind": "ConfigMap",
+                "metadata": {
+                    "name": "longhorn-grafana-dashboard",
+                    "namespace": "monitoring",
+                    "labels": {"grafana_dashboard": "1"},
+                    "annotations": {"kustomize.toolkit.fluxcd.io/substitute": "disabled"},
+                },
+                "data": {"longhorn.json": json.dumps(dashboard)},
+            }
+            _write_yaml(root / "clusters/apps/longhorn-dashboard.yaml", cm)
+            _write_yaml(root / "clusters/apps/alerts.yaml", _valid_prometheus_rule())
+            errors = verify_observability(root)
+            self.assertTrue(any("legacy 'robustness=' label" in e for e in errors), errors)
+            self.assertTrue(any('state="healthy"' in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

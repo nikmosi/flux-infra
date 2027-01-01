@@ -43,6 +43,14 @@ spec:
 
   primaryUpdateStrategy: unsupervised
 
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+
   storage:
     storageClass: longhorn-low
     size: 10Gi
