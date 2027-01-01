@@ -412,7 +412,16 @@ spec:
         walCompression: true
         nodeSelector:
           kubernetes.io/os: linux
-          kubernetes.io/hostname: acemagic
+        affinity:
+          nodeAffinity:
+            preferredDuringSchedulingIgnoredDuringExecution:
+              - weight: 100
+                preference:
+                  matchExpressions:
+                    - key: kubernetes.io/hostname
+                      operator: In
+                      values:
+                        - acemagic
 
         ruleSelectorNilUsesHelmValues: false
         ruleSelector: {}
