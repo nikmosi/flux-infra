@@ -201,7 +201,13 @@ def list_archive_entries(seven_z: str, archive_path: Path) -> list[ArchiveEntry]
     result = subprocess.run(cmd, capture_output=True, text=True, check=True)
 
     entries: list[ArchiveEntry] = []
-    blocks = result.stdout.strip().split("\n\n")
+    lines = result.stdout.splitlines()
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if len(stripped) >= 5 and set(stripped) == {"-"}:
+            lines = lines[idx + 1 :]
+            break
+    blocks = "\n".join(lines).strip().split("\n\n")
 
     for block in blocks:
         data: dict[str, str] = {}
@@ -412,6 +418,13 @@ def extract_server_mods(
     clean: bool = False,
 ) -> bool:
     """Extract server mods from 7z archive directly into target directory."""
+    if not entries_to_extract:
+        print(
+            "Error: No server mods to extract; skipping clean and extraction.",
+            file=sys.stderr,
+        )
+        return False
+
     if clean and target_dir.exists():
         shutil.rmtree(target_dir)
 
@@ -455,27 +468,45 @@ def extract_server_mods(
 
 def patch_mod_incompatibilities(target_dir: Path) -> None:
     """Fix upstream mod incompatibilities in staged jars."""
-    create_jar = next(target_dir.glob("create-*.jar"), None)
-    if create_jar:
-        bad_files = {
-            "data/create/recipes/blasting/silver_ingot_compat_galosphere.json",
-            "data/create/recipes/smelting/silver_ingot_compat_galosphere.json",
-            "data/create/advancements/recipes/misc/blasting/silver_ingot_compat_galosphere.json",
-            "data/create/advancements/recipes/misc/smelting/silver_ingot_compat_galosphere.json",
-        }
-        temp_jar = create_jar.with_suffix(".tmp.jar")
+    bad_files = {
+        "data/create/recipes/blasting/silver_ingot_compat_galosphere.json",
+        "data/create/recipes/smelting/silver_ingot_compat_galosphere.json",
+        "data/create/advancements/recipes/misc/blasting/silver_ingot_compat_galosphere.json",
+        "data/create/advancements/recipes/misc/smelting/silver_ingot_compat_galosphere.json",
+    }
+    for create_jar in sorted(target_dir.glob("create-*.jar")):
+        if not create_jar.is_file():
+            continue
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{create_jar.name}.",
+            suffix=".tmp",
+            dir=target_dir,
+        )
+        os.close(fd)
+        temp_path = Path(tmp_name)
         modified = False
-        with zipfile.ZipFile(create_jar, "r") as zin, zipfile.ZipFile(temp_jar, "w") as zout:
-            for item in zin.infolist():
-                if item.filename in bad_files:
-                    modified = True
-                    continue
-                zout.writestr(item, zin.read(item.filename))
-        if modified:
-            temp_jar.replace(create_jar)
-            print("  [OK] Patched Create mod: removed incompatible galosphere silver recipes")
-        elif temp_jar.exists():
-            temp_jar.unlink()
+        try:
+            with (
+                zipfile.ZipFile(create_jar, "r") as zin,
+                zipfile.ZipFile(temp_path, "w") as zout,
+            ):
+                for item in zin.infolist():
+                    if item.filename in bad_files:
+                        modified = True
+                        continue
+                    zout.writestr(item, zin.read(item.filename))
+            if modified:
+                os.chmod(temp_path, 0o644)
+                os.replace(temp_path, create_jar)
+                print(
+                    f"  [OK] Patched {create_jar.name}: "
+                    "removed incompatible galosphere silver recipes"
+                )
+            else:
+                temp_path.unlink(missing_ok=True)
+        except BaseException:
+            temp_path.unlink(missing_ok=True)
+            raise
 
 
 def patch_connectivity_config(target_dir: Path) -> None:
@@ -557,7 +588,6 @@ def print_summary(
     target_dir: Path,
     filter_res: FilterResult,
     utilities: list[UtilityMod],
-    dry_run: bool,
     verbose: bool = False,
     upload_dest: str | None = None,
 ) -> None:
@@ -569,6 +599,7 @@ def print_summary(
     total_duplicates = len(filter_res.duplicate_files_skipped)
     total_utilities = len(utilities)
     total_final = total_server_mods + total_utilities
+    utils_names = ", ".join(u.name for u in utilities) if utilities else "none"
 
     if HAS_RICH and console:
         table_summary = Table(
@@ -597,7 +628,7 @@ def print_summary(
         )
         table_summary.add_row(
             "[bold cyan]Server Utility Mods Added[/]",
-            f"[bold cyan]{total_utilities}[/] (FTB Essentials, LuckPerms, Chunky)",
+            f"[bold cyan]{total_utilities}[/] ({utils_names})",
         )
         table_summary.add_row(
             "[bold magenta]Total Server Mods Prepared[/]",
@@ -661,7 +692,6 @@ def print_summary(
         idx_str = f"{len(filter_res.server_mods_indexed)} indexed"
         unidx_str = f"{len(filter_res.unindexed_server_mods)} unindexed"
         print(f"Server Mods (Archive): {total_server_mods} ({idx_str}, {unidx_str})")
-        utils_names = ", ".join(u.name.split()[0] for u in utilities)
         print(f"Server Utilities:      {total_utilities} ({utils_names})")
         print(f"Total Server Mods:     {total_final}")
         if upload_dest:
@@ -753,7 +783,6 @@ def main() -> int:
         target_dir=args.extract_dir,
         filter_res=filter_result,
         utilities=SERVER_UTILITIES if not args.skip_download else [],
-        dry_run=args.dry_run,
         verbose=args.verbose,
         upload_dest=args.upload_ssh,
     )
@@ -780,15 +809,24 @@ def main() -> int:
     # 6. Download / stage server utility mods
     if not args.skip_download:
         print("\nDownloading and staging server utility mods...")
+        failed_utilities: list[str] = []
         for utility in SERVER_UTILITIES:
             ok, msg, _path = download_utility(utility, args.extract_dir, dry_run=False)
             status_tag = "[OK]" if ok else "[FAILED]"
             print(f"  {status_tag} {utility.name}: {msg}")
             if not ok:
+                failed_utilities.append(utility.name)
                 print(
-                    f"Warning: Failed to download {utility.name}, manual placement needed.",
+                    f"Error: Failed to download {utility.name}, manual placement needed.",
                     file=sys.stderr,
                 )
+        if failed_utilities:
+            print(
+                f"Error: Aborting before upload; failed to download {len(failed_utilities)} "
+                f"server utility mod(s): {', '.join(failed_utilities)}",
+                file=sys.stderr,
+            )
+            return 4
 
     # 7. Apply mod compatibility patches
     patch_mod_incompatibilities(args.extract_dir)
