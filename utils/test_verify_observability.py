@@ -26,16 +26,32 @@ def _valid_dashboard_cm(
     *,
     substitute_disabled: bool = True,
     panels: list[dict[str, Any]] | None = None,
+    dashboard: dict[str, Any] | None = None,
+    filename: str | None = None,
 ) -> dict[str, Any]:
-    dashboard = {
-        "title": "Sample Dashboard",
-        "panels": panels
-        if panels is not None
-        else [
-            {"id": 1, "type": "stat", "title": "A", "gridPos": {"x": 0, "y": 0, "w": 12, "h": 4}},
-            {"id": 2, "type": "stat", "title": "B", "gridPos": {"x": 12, "y": 0, "w": 12, "h": 4}},
-        ],
-    }
+    payload = (
+        dashboard
+        if dashboard is not None
+        else {
+            "title": "Sample Dashboard",
+            "panels": panels
+            if panels is not None
+            else [
+                {
+                    "id": 1,
+                    "type": "stat",
+                    "title": "A",
+                    "gridPos": {"x": 0, "y": 0, "w": 12, "h": 4},
+                },
+                {
+                    "id": 2,
+                    "type": "stat",
+                    "title": "B",
+                    "gridPos": {"x": 12, "y": 0, "w": 12, "h": 4},
+                },
+            ],
+        }
+    )
     metadata: dict[str, Any] = {
         "name": name,
         "namespace": "monitoring",
@@ -47,7 +63,7 @@ def _valid_dashboard_cm(
         "apiVersion": "v1",
         "kind": "ConfigMap",
         "metadata": metadata,
-        "data": {f"{name}.json": json.dumps(dashboard)},
+        "data": {filename or f"{name}.json": json.dumps(payload)},
     }
 
 
@@ -240,17 +256,11 @@ class VerifyObservabilityTests(unittest.TestCase):
                 },
                 "panels": panels,
             }
-            cm = {
-                "apiVersion": "v1",
-                "kind": "ConfigMap",
-                "metadata": {
-                    "name": "longhorn-grafana-dashboard",
-                    "namespace": "monitoring",
-                    "labels": {"grafana_dashboard": "1"},
-                    "annotations": {"kustomize.toolkit.fluxcd.io/substitute": "disabled"},
-                },
-                "data": {"longhorn.json": json.dumps(dashboard)},
-            }
+            cm = _valid_dashboard_cm(
+                "longhorn-grafana-dashboard",
+                dashboard=dashboard,
+                filename="longhorn.json",
+            )
             _write_yaml(root / "clusters/apps/longhorn-dashboard.yaml", cm)
             _write_yaml(root / "clusters/apps/alerts.yaml", _valid_prometheus_rule())
             errors = verify_observability(root)
