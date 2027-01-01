@@ -88,6 +88,7 @@ spec:
             type: RuntimeDefault
       controllers:
         main:
+          strategy: Recreate
           containers:
             main:
               securityContext:
@@ -158,6 +159,7 @@ spec:
             type: RuntimeDefault
       controllers:
         main:
+          strategy: Recreate
           containers:
             main:
               securityContext:
