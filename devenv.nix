@@ -4,6 +4,9 @@
   ...
 }:
 
+let
+  crdSchemaLocation = "${inputs.crd-schemas}/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json";
+in
 {
   packages = [
     pkgs.git
@@ -126,21 +129,21 @@
 
     validate-rendered.exec = ''
       set -euo pipefail
-      export CRD_SCHEMA_LOCATION='${inputs.crd-schemas}/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+      export CRD_SCHEMA_LOCATION='${crdSchemaLocation}'
       exec "$DEVENV_ROOT/scripts/validate-rendered.sh" "$@"
     '';
 
     validate-kubernetes.exec = ''
       set -euo pipefail
       cd "$DEVENV_ROOT"
-      export CRD_SCHEMA_LOCATION='${inputs.crd-schemas}/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+      export CRD_SCHEMA_LOCATION='${crdSchemaLocation}'
       exec "$DEVENV_ROOT/scripts/validate-kubernetes.sh" "$@"
     '';
 
     validate-kustomize.exec = ''
       set -euo pipefail
       cd "$DEVENV_ROOT"
-      export CRD_SCHEMA_LOCATION='${inputs.crd-schemas}/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+      export CRD_SCHEMA_LOCATION='${crdSchemaLocation}'
       exec "$DEVENV_ROOT/scripts/validate-kustomize.sh" "$@"
     '';
 

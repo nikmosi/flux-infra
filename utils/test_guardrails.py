@@ -16,14 +16,24 @@ VALIDATE_KUBERNETES_SCRIPT = REPO_ROOT / "scripts" / "validate-kubernetes.sh"
 VALIDATE_KUSTOMIZE_SCRIPT = REPO_ROOT / "scripts" / "validate-kustomize.sh"
 
 
-def _run_guardrail(*paths: Path) -> subprocess.CompletedProcess[str]:
+def _run_script(
+    script: Path,
+    *args: Path | str,
+    cwd: Path = REPO_ROOT,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [str(GUARDRAIL_SCRIPT), *(str(p) for p in paths)],
-        cwd=REPO_ROOT,
+        [str(script), *(str(a) for a in args)],
+        cwd=cwd,
+        env=env,
         capture_output=True,
         text=True,
         check=False,
     )
+
+
+def _run_guardrail(*paths: Path) -> subprocess.CompletedProcess[str]:
+    return _run_script(GUARDRAIL_SCRIPT, *paths)
 
 
 class SecretGuardrailTests(unittest.TestCase):
@@ -152,14 +162,7 @@ class SharedValidatorTests(unittest.TestCase):
             env["CRD_SCHEMA_LOCATION"] = (
                 f"{schema_dir}/{{{{.Group}}}}/{{{{.ResourceKind}}}}_{{{{.ResourceAPIVersion}}}}.json"
             )
-            result = subprocess.run(
-                [str(VALIDATE_RENDERED_SCRIPT), str(manifest)],
-                cwd=REPO_ROOT,
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            result = _run_script(VALIDATE_RENDERED_SCRIPT, manifest, env=env)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_validate_rendered_rejects_invalid_manifest(self) -> None:
@@ -169,13 +172,7 @@ class SharedValidatorTests(unittest.TestCase):
                 "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: bad\nunknownField: true\n",
                 encoding="utf-8",
             )
-            result = subprocess.run(
-                [str(VALIDATE_RENDERED_SCRIPT), str(manifest)],
-                cwd=REPO_ROOT,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            result = _run_script(VALIDATE_RENDERED_SCRIPT, manifest)
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_validate_kubernetes_skips_encrypted_templates_and_patches(self) -> None:
@@ -194,18 +191,13 @@ class SharedValidatorTests(unittest.TestCase):
                 "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: ok\n",
                 encoding="utf-8",
             )
-            result = subprocess.run(
-                [
-                    str(VALIDATE_KUBERNETES_SCRIPT),
-                    str(root / "clusters/app/secret.enc.yaml"),
-                    str(root / "clusters/app/templates/broken.yaml"),
-                    str(root / "clusters/app/patches/patch.yaml"),
-                    str(good),
-                ],
+            result = _run_script(
+                VALIDATE_KUBERNETES_SCRIPT,
+                root / "clusters/app/secret.enc.yaml",
+                root / "clusters/app/templates/broken.yaml",
+                root / "clusters/app/patches/patch.yaml",
+                good,
                 cwd=root,
-                capture_output=True,
-                text=True,
-                check=False,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -225,13 +217,7 @@ class SharedValidatorTests(unittest.TestCase):
                 "  - cm.yaml\n",
                 encoding="utf-8",
             )
-            result = subprocess.run(
-                [str(VALIDATE_KUSTOMIZE_SCRIPT)],
-                cwd=root,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            result = _run_script(VALIDATE_KUSTOMIZE_SCRIPT, cwd=root)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
