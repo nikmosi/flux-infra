@@ -115,6 +115,120 @@ class StorageProtectionTests(unittest.TestCase):
             f"walStorage={wal_storage_class!r}",
         )
 
+    def test_longhorn_declares_scheduled_s3_backup_recurring_job(self) -> None:
+        longhorn_docs = [
+            doc
+            for path, doc in _load_apps_docs()
+            if path == APPS_DIR / "longhorn.yaml"
+        ]
+        backup_targets = [
+            doc
+            for doc in longhorn_docs
+            if doc.get("kind") == "BackupTarget"
+            and (doc.get("metadata") or {}).get("name") == "default"
+        ]
+        self.assertEqual(
+            len(backup_targets),
+            1,
+            "expected default Longhorn BackupTarget in "
+            "clusters/my-cluster/releases/apps/longhorn.yaml",
+        )
+        target_spec: dict[str, Any] = backup_targets[0].get("spec") or {}
+        self.assertTrue(
+            str(target_spec.get("backupTargetURL", "")).startswith("s3://"),
+            f"default BackupTarget must target s3://, got {target_spec.get('backupTargetURL')!r}",
+        )
+        self.assertTrue(
+            target_spec.get("credentialSecret"),
+            "default BackupTarget must specify credentialSecret",
+        )
+
+        backup_jobs = [
+            doc
+            for _, doc in _load_apps_docs()
+            if doc.get("kind") == "RecurringJob"
+            and (doc.get("spec") or {}).get("task") == "backup"
+        ]
+        self.assertGreaterEqual(
+            len(backup_jobs),
+            1,
+            "Public GitOps Contour must declare at least one "
+            "Longhorn RecurringJob with task: backup",
+        )
+
+        default_group_backup_jobs = [
+            doc
+            for doc in backup_jobs
+            if "default" in ((doc.get("spec") or {}).get("groups") or [])
+        ]
+        self.assertGreaterEqual(
+            len(default_group_backup_jobs),
+            1,
+            "at least one Longhorn backup RecurringJob must target the 'default' volume group",
+        )
+
+        for job in default_group_backup_jobs:
+            meta = job.get("metadata") or {}
+            spec = job.get("spec") or {}
+            self.assertEqual(
+                meta.get("namespace"),
+                "longhorn-system",
+                f"RecurringJob {meta.get('name')!r} must live in longhorn-system",
+            )
+            self.assertTrue(
+                isinstance(spec.get("cron"), str) and bool(spec["cron"].strip()),
+                f"RecurringJob {meta.get('name')!r} must define a non-empty cron schedule",
+            )
+            self.assertGreaterEqual(
+                int(spec.get("retain", 0)),
+                1,
+                f"RecurringJob {meta.get('name')!r} must specify explicit retention >= 1",
+            )
+            self.assertGreaterEqual(
+                int(spec.get("concurrency", 0)),
+                1,
+                f"RecurringJob {meta.get('name')!r} must specify concurrency >= 1",
+            )
+
+    def test_longhorn_alerts_catch_volumes_never_backed_up(self) -> None:
+        prom_rule = load_doc(
+            APPS_DIR / "longhorn-alerts.yaml",
+            "PrometheusRule",
+            "longhorn-alert-rules",
+        )
+        rules: list[dict[str, Any]] = [
+            rule
+            for group in (prom_rule.get("spec") or {}).get("groups") or []
+            for rule in group.get("rules") or []
+            if isinstance(rule, dict) and "alert" in rule
+        ]
+        by_name = {str(rule["alert"]): rule for rule in rules}
+        self.assertIn("LonghornBackupStale", by_name)
+
+        never_backed_up_rules = [
+            rule
+            for rule in rules
+            if 'longhorn_volume_last_backup_at{pvc!=""}' in str(rule.get("expr", ""))
+            and "== 0" in str(rule.get("expr", ""))
+        ]
+        self.assertGreaterEqual(
+            len(never_backed_up_rules),
+            1,
+            "longhorn-alert-rules must alert on PVC-backed volumes with "
+            "longhorn_volume_last_backup_at == 0 (never backed up)",
+        )
+        for rule in never_backed_up_rules:
+            self.assertTrue(
+                isinstance(rule.get("for"), str) and bool(rule["for"].strip()),
+                f"alert {rule['alert']!r} must specify a 'for' grace period",
+            )
+            labels = rule.get("labels") or {}
+            self.assertIn(
+                labels.get("severity"),
+                {"warning", "critical"},
+                f"alert {rule['alert']!r} must set severity warning or critical",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

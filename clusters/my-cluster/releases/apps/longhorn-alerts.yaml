@@ -110,3 +110,12 @@ spec:
           annotations:
             summary: "Longhorn volume {{ $labels.volume }} has no recent backup"
             description: "Volume {{ $labels.volume }} (PVC: {{ $labels.pvc_namespace }}/{{ $labels.pvc }}) has not had a successful backup in over 28 hours."
+
+        - alert: LonghornBackupMissing
+          expr: longhorn_volume_last_backup_at{pvc!=""} == 0
+          for: 28h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Longhorn volume {{ $labels.volume }} has never been backed up"
+            description: "Volume {{ $labels.volume }} (PVC: {{ $labels.pvc_namespace }}/{{ $labels.pvc }}) has never completed a successful backup in over 28 hours."
