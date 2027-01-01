@@ -229,6 +229,30 @@ class FluxColdBootstrapTests(unittest.TestCase):
             "FluxInstance/flux must be rendered by root clusters/my-cluster/kustomization.yaml",
         )
 
+    def test_cert_manager_configs_waits_for_readiness_before_downstream_stages(self) -> None:
+        stages = _load_stages()
+        self.assertIn("cert-manager-configs", stages)
+        cert_configs = stages["cert-manager-configs"]
+        spec = cert_configs["spec"]
+
+        self.assertIs(spec.get("wait"), True)
+        self.assertGreaterEqual(
+            _parse_go_duration_seconds(str(spec["timeout"])),
+            600,
+            f"cert-manager-configs timeout {spec.get('timeout')!r} must be at least 10m0s",
+        )
+        self.assertTrue(
+            {"releases", "secrets"}.issubset(_depends_on(cert_configs)),
+            "cert-manager-configs missing required stage dependencies: "
+            f"{sorted(_depends_on(cert_configs))}",
+        )
+        for downstream in ("platform-operators", "apps"):
+            self.assertIn(
+                "cert-manager-configs",
+                _depends_on(stages[downstream]),
+                f"{downstream} stage must depend on cert-manager-configs",
+            )
+
     def test_platform_operators_stage_reconciles_before_apps(self) -> None:
         stages = _load_stages()
         self.assertIn("platform-operators", stages)
