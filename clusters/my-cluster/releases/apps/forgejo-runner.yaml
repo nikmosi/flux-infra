@@ -9,6 +9,7 @@ spec:
   chart:
     spec:
       chart: forgejo-runner
+      version: "0.7.6"
       sourceRef:
         kind: HelmRepository
         name: forgejo-runner
@@ -76,13 +77,13 @@ spec:
             capacity: 6
             envs: {}
             labels:
-              - "ubuntu-latest:docker://catthehacker/ubuntu:act-latest"
+              - "ubuntu-dind:docker://catthehacker/ubuntu:act-latest"
           container:
             privileged: true
             docker_host: ""
             options: "-v /var/run/docker.sock:/var/run/docker.sock"
             valid_volumes:
-              - "**"
+              - "/var/run/docker.sock"
 
     resources:
       requests:

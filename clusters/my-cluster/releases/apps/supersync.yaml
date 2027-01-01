@@ -23,8 +23,8 @@ spec:
 
     image:
       repository: ghcr.io/super-productivity/supersync
-      pullPolicy: Always
-      tag: "latest"
+      pullPolicy: IfNotPresent
+      tag: "v19.2.0"
 
     podSecurityContext:
       fsGroup: 1001
