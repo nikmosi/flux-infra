@@ -3,6 +3,10 @@
 
 from __future__ import annotations
 
+import os
+import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
@@ -207,6 +211,244 @@ class StorageProtectionTests(unittest.TestCase):
                 {"warning", "critical"},
                 f"alert {rule['alert']!r} must set severity warning or critical",
             )
+
+
+def _daily_cron_minute(expr: str) -> int:
+    parts = expr.strip().split()
+    assert len(parts) == 5, f"expected 5-field cron expression, got {expr!r}"
+    minute, hour, dom, month, dow = parts
+    assert (dom, month, dow) == ("*", "*", "*"), f"expected daily cron, got {expr!r}"
+    return int(hour) * 60 + int(minute)
+
+
+def _render_mc_backup_script(mc_cj: dict[str, Any]) -> str:
+    pod_spec = mc_cj["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    script = str(pod_spec["containers"][0]["command"][2])
+    return (
+        script.replace("$${", "${")
+        .replace("$$((", "$((")
+        .replace("$$(", "$(")
+        .replace("$$@", "$@")
+    )
+
+
+def _mc_backup_cronjob() -> dict[str, Any]:
+    return load_doc(APPS_DIR / "minecraft-backup.yaml", "CronJob", "minecraft-backup")
+
+
+class MinecraftBackupCoordinationTests(unittest.TestCase):
+    def test_minecraft_pvc_opts_out_of_default_daily_backup_and_avoids_window_overlap(self) -> None:
+        pvc = load_doc(APPS_DIR / "minecraft.yaml", "PersistentVolumeClaim", "minecraft-data")
+        labels: dict[str, str] = (pvc.get("metadata") or {}).get("labels") or {}
+
+        self.assertEqual(
+            labels.get("recurring-job.longhorn.io/source"),
+            "enabled",
+            "minecraft-data PVC must enable Longhorn recurring-job label sync from PVC to Volume",
+        )
+        self.assertNotIn(
+            "recurring-job-group.longhorn.io/default",
+            labels,
+            "minecraft-data PVC must not opt into the default recurring-job group",
+        )
+        self.assertEqual(
+            labels.get("recurring-job.longhorn.io/filesystem-trim"),
+            "enabled",
+            "minecraft-data PVC must retain explicit filesystem-trim maintenance job",
+        )
+        self.assertEqual(
+            labels.get("recurring-job.longhorn.io/snapshot-cleanup"),
+            "enabled",
+            "minecraft-data PVC must retain explicit snapshot-cleanup maintenance job",
+        )
+
+        daily_backup = load_doc(APPS_DIR / "longhorn.yaml", "RecurringJob", "daily-backup")
+        self.assertIn("default", (daily_backup.get("spec") or {}).get("groups") or [])
+        daily_start = _daily_cron_minute(str(daily_backup["spec"]["cron"]))
+
+        mc_cj = _mc_backup_cronjob()
+        mc_start = _daily_cron_minute(str(mc_cj["spec"]["schedule"]))
+        mc_deadline_min = int(mc_cj["spec"]["jobTemplate"]["spec"]["activeDeadlineSeconds"]) // 60
+        mc_end = mc_start + mc_deadline_min
+
+        # Check non-overlap across midnight wrap as well.
+        overlaps = any(
+            (mc_start + offset) <= (daily_start + d_offset) < (mc_end + offset)
+            for offset in (-1440, 0, 1440)
+            for d_offset in (0,)
+        )
+        self.assertFalse(
+            overlaps,
+            f"daily-backup ({daily_backup['spec']['cron']}) overlaps minecraft-backup "
+            f"window ({mc_cj['spec']['schedule']} + {mc_deadline_min}m)",
+        )
+
+    def test_backup_pruning_only_selects_minecraft_backups_and_skips_recurring_jobs(self) -> None:
+        rendered = _render_mc_backup_script(_mc_backup_cronjob())
+        self.assertIn(
+            '"labels":{"app":"minecraft-backup"}',
+            rendered.replace('\\"', '"'),
+            "snapshotBackup POST must label created Backup CRs with app=minecraft-backup",
+        )
+        self.assertIn(
+            "list_mc_backups",
+            rendered,
+            "backup pruning must use scoped list_mc_backups()",
+        )
+        self.assertRegex(rendered, r"mapfile -t BACKUPS < <\(list_mc_backups\)")
+        self.assertRegex(rendered, r'mapfile -t FAILED_BACKUPS < <\(list_mc_backups "Error"\)')
+
+        fn_start = rendered.index("list_mc_backups()")
+        fn_end = rendered.index("\n}\n", fn_start) + 3
+        fn_def = rendered[fn_start:fn_end]
+
+        fixture_rows = "\n".join(
+            [
+                "backup-mc-new|minecraft-backup||mc-snap-20270102-040000|Completed",
+                "backup-mc-labeled|minecraft-backup||custom-snap-1|Completed",
+                "backup-mc-legacy|||mc-snap-20261231-210003|Completed",
+                "backup-recurring-daily||daily-backup|daily-backup-abc|Completed",
+                "backup-recurring-on-mc-snap||daily-backup|mc-snap-20261230-210003|Completed",
+                "backup-recurring-spoofed|minecraft-backup|daily-backup|mc-snap-20261229-210003|Completed",
+                "backup-manual-other|||pre-upgrade-snap|Completed",
+                "backup-mc-err|minecraft-backup||mc-snap-20270101-040000|Error",
+                "backup-mc-legacy-err|||mc-snap-20261228-210003|Error",
+                "backup-recurring-err||daily-backup|daily-backup-err|Error",
+                "backup-manual-err|||pre-upgrade-err|Error",
+            ]
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            kubectl_stub = tmp / "kubectl"
+            kubectl_stub.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                'printf "%s\\n" "$FIXTURE_ROWS"\n',
+                encoding="utf-8",
+            )
+            kubectl_stub.chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{tmp}:{os.environ['PATH']}",
+                "FIXTURE_ROWS": fixture_rows,
+                "LONGHORN_NS": "longhorn-system",
+                "VOL": "pvc-test",
+            }
+            all_proc = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", f"{fn_def}\nlist_mc_backups\n"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(all_proc.returncode, 0, all_proc.stderr)
+            self.assertEqual(
+                all_proc.stdout.splitlines(),
+                [
+                    "backup-mc-new",
+                    "backup-mc-labeled",
+                    "backup-mc-legacy",
+                    "backup-mc-err",
+                    "backup-mc-legacy-err",
+                ],
+            )
+
+            err_proc = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", f'{fn_def}\nlist_mc_backups "Error"\n'],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(err_proc.returncode, 0, err_proc.stderr)
+            self.assertEqual(
+                err_proc.stdout.splitlines(),
+                ["backup-mc-err", "backup-mc-legacy-err"],
+            )
+
+    def test_retry_and_cleanup_budget_fits_inside_active_deadline(self) -> None:
+        mc_cj = _mc_backup_cronjob()
+        job_spec = mc_cj["spec"]["jobTemplate"]["spec"]
+        pod_spec = job_spec["template"]["spec"]
+
+        active_deadline = int(job_spec["activeDeadlineSeconds"])
+        self.assertEqual(
+            job_spec.get("backoffLimit"),
+            0,
+            "minecraft-backup Job must not retry at the Job level "
+            "(avoids a second snapshot mid-retry)",
+        )
+        self.assertEqual(
+            pod_spec.get("restartPolicy"),
+            "Never",
+            "minecraft-backup Pod must not restart its container and take a second snapshot",
+        )
+
+        rendered = _render_mc_backup_script(mc_cj)
+
+        def _const(name: str) -> int:
+            match = re.search(rf"(?m)^{name}=(\d+)$", rendered)
+            self.assertIsNotNone(match, f"missing numeric constant {name} in backup script")
+            assert match is not None
+            return int(match.group(1))
+
+        snapshot_wait = _const("SNAPSHOT_WAIT_TIMEOUT")
+        max_attempts = _const("MAX_ATTEMPTS")
+        curl_connect = _const("CURL_CONNECT_TIMEOUT")
+        curl_max_time = _const("CURL_MAX_TIME")
+        create_poll_attempts = _const("CREATE_POLL_ATTEMPTS")
+        create_poll_sleep = _const("CREATE_POLL_SLEEP")
+        missing_cr_sleep = _const("MISSING_CR_RETRY_SLEEP")
+        poll_sleep = _const("POLL_SLEEP")
+        max_stall_ticks = _const("MAX_STALL_TICKS")
+        max_poll_ticks = _const("MAX_POLL_TICKS")
+        cleanup_timeout = _const("CLEANUP_TIMEOUT")
+        retry_backoff = _const("RETRY_BACKOFF")
+        prune_delete_timeout = _const("PRUNE_DELETE_TIMEOUT")
+        max_prune_per_run = _const("MAX_PRUNE_PER_RUN")
+
+        self.assertGreaterEqual(max_attempts, 1)
+        self.assertGreater(curl_connect, 0)
+        self.assertLessEqual(curl_connect, curl_max_time)
+        self.assertLessEqual(
+            max_stall_ticks * poll_sleep,
+            max_poll_ticks * poll_sleep,
+            "stall abort timeout must not exceed per-attempt poll timeout",
+        )
+
+        # Ensure the script actually wires each constant into the blocking commands/loops.
+        self.assertIn('--timeout="${SNAPSHOT_WAIT_TIMEOUT}s"', rendered)
+        self.assertIn('--connect-timeout "${CURL_CONNECT_TIMEOUT}"', rendered)
+        self.assertIn('--max-time "${CURL_MAX_TIME}"', rendered)
+        self.assertIn("for i in $(seq 1 ${CREATE_POLL_ATTEMPTS}); do", rendered)
+        self.assertIn('sleep "${CREATE_POLL_SLEEP}"', rendered)
+        self.assertIn('sleep "${MISSING_CR_RETRY_SLEEP}"', rendered)
+        self.assertIn("for i in $(seq 1 ${MAX_POLL_TICKS}); do", rendered)
+        self.assertIn('sleep "${POLL_SLEEP}"', rendered)
+        self.assertIn('--timeout="${CLEANUP_TIMEOUT}s"', rendered)
+        self.assertIn('sleep "${RETRY_BACKOFF}"', rendered)
+        self.assertIn('--timeout="${PRUNE_DELETE_TIMEOUT}s"', rendered)
+        self.assertIn('if [ "${B_TO_DELETE}" -gt "${MAX_PRUNE_PER_RUN}" ]; then', rendered)
+
+        create_poll_budget = create_poll_attempts * create_poll_sleep
+        per_attempt_worst = curl_max_time + max(
+            create_poll_budget + missing_cr_sleep,
+            create_poll_budget + max_poll_ticks * poll_sleep + cleanup_timeout,
+        )
+        worst_case_seconds = (
+            snapshot_wait
+            + max_attempts * per_attempt_worst
+            + (max_attempts - 1) * retry_backoff
+            + max_prune_per_run * prune_delete_timeout
+        )
+        headroom_seconds = 600
+        self.assertLessEqual(
+            worst_case_seconds + headroom_seconds,
+            active_deadline,
+            f"worst-case backup runtime ({worst_case_seconds}s) + {headroom_seconds}s headroom "
+            f"exceeds activeDeadlineSeconds ({active_deadline}s)",
+        )
 
 
 if __name__ == "__main__":
