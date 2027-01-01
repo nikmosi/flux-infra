@@ -73,7 +73,7 @@ metadata:
 spec:
   name: daily-backup
   task: backup
-  cron: "0 5 * * *"
+  cron: "0 6 * * *"
   retain: 7
   concurrency: 1
   groups:

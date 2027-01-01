@@ -73,6 +73,70 @@ spec:
               - alertname =~ Qingping(High|Low|Critical).*
             equal:
               - device_name
+          - source_matchers:
+              - alertname = LonghornVolumeActualSpaceCritical
+              - severity = critical
+            target_matchers:
+              - alertname = LonghornVolumeActualSpaceWarning
+              - severity = warning
+            equal:
+              - namespace
+              - volume
+          - source_matchers:
+              - alertname = LonghornDiskStorageCritical
+              - severity = critical
+            target_matchers:
+              - alertname = LonghornDiskStorageWarning
+              - severity = warning
+            equal:
+              - namespace
+              - node
+              - disk
+          - source_matchers:
+              - alertname = LonghornNodeStorageCritical
+              - severity = critical
+            target_matchers:
+              - alertname = LonghornNodeStorageWarning
+              - severity = warning
+            equal:
+              - namespace
+              - node
+          - source_matchers:
+              - alertname = LonghornVolumeFault
+              - severity = critical
+            target_matchers:
+              - alertname = LonghornVolumeDegraded
+              - severity = warning
+            equal:
+              - namespace
+              - volume
+          - source_matchers:
+              - alertname = QingpingCriticallyHighCO2
+              - severity = critical
+            target_matchers:
+              - alertname = QingpingHighCO2
+              - severity = warning
+            equal:
+              - namespace
+              - device_name
+          - source_matchers:
+              - alertname = QingpingCriticalPM25
+              - severity = critical
+            target_matchers:
+              - alertname = QingpingHighPM25
+              - severity = warning
+            equal:
+              - namespace
+              - device_name
+          - source_matchers:
+              - alertname = QingpingBatteryCritical
+              - severity = critical
+            target_matchers:
+              - alertname = QingpingBatteryLow
+              - severity = warning
+            equal:
+              - namespace
+              - device_name
         route:
           group_by:
             - namespace
@@ -129,7 +193,10 @@ spec:
       defaultDashboardsEnabled: true
       defaultDashboardsTimezone: Asia/Novosibirsk
 
-      adminUser: admin
+      admin:
+        existingSecret: grafana-admin
+        userKey: admin-user
+        passwordKey: admin-password
       image:
         pullPolicy: Always
       containerSecurityContext:
@@ -200,11 +267,15 @@ spec:
           searchNamespace: ALL
           label: grafana_dashboard
           labelValue: "1"
+          env:
+            HEALTH_PORT: "8084"
         datasources:
           enabled: true
           defaultDatasourceEnabled: true
           isDefaultDatasource: true
           uid: prometheus
+          env:
+            HEALTH_PORT: "8082"
           alertmanager:
             enabled: true
             uid: alertmanager
@@ -231,19 +302,22 @@ spec:
         readinessProbe:
           exec:
             command:
-              - sh
+              - python
               - -c
-              - test -d /proc/1
+              - import os, urllib.request; urllib.request.urlopen(f"http://127.0.0.1:{os.environ['HEALTH_PORT']}/healthz", timeout=3).read()
           initialDelaySeconds: 5
           periodSeconds: 10
+          timeoutSeconds: 5
         livenessProbe:
           exec:
             command:
-              - sh
+              - python
               - -c
-              - test -d /proc/1
-          initialDelaySeconds: 10
+              - import os, urllib.request; urllib.request.urlopen(f"http://127.0.0.1:{os.environ['HEALTH_PORT']}/healthz", timeout=3).read()
+          initialDelaySeconds: 60
           periodSeconds: 30
+          timeoutSeconds: 5
+          failureThreshold: 4
       readinessProbe:
         httpGet:
           path: /api/health
@@ -724,14 +798,16 @@ spec:
               app.kubernetes.io/name: alertmanager-ntfy-adapter
           template:
             metadata:
+              annotations:
+                checksum/config: '{{ range .Values.extraManifests }}{{ if kindIs "map" . }}{{ if and (eq .kind "ConfigMap") (eq .metadata.name "alertmanager-ntfy-adapter") }}{{ toYaml .data | sha256sum }}{{ end }}{{ end }}{{ end }}'
               labels:
                 app.kubernetes.io/name: alertmanager-ntfy-adapter
             spec:
               automountServiceAccountToken: false
               containers:
                 - name: adapter
-                  image: python:3.13-alpine
-                  imagePullPolicy: Always
+                  image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+                  imagePullPolicy: IfNotPresent
                   command:
                     - python
                     - /app/adapter.py

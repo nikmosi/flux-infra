@@ -87,7 +87,7 @@ spec:
   jobTemplate:
     spec:
       activeDeadlineSeconds: 5400
-      backoffLimit: 1
+      backoffLimit: 0
       ttlSecondsAfterFinished: 86400
       template:
         metadata:
@@ -97,7 +97,7 @@ spec:
             kube-score/ignore: "pod-networkpolicy,container-image-tag,container-ephemeral-storage-request-and-limit,container-security-context-user-group-id,container-security-context-readonlyrootfilesystem,container-image-pull-policy"
         spec:
           serviceAccountName: minecraft-backup
-          restartPolicy: OnFailure
+          restartPolicy: Never
           nodeSelector:
             kubernetes.io/hostname: acemagic
           securityContext:
@@ -144,11 +144,48 @@ spec:
                   LONGHORN_NS="longhorn-system"
                   RETAIN_SNAPSHOTS=6
                   RETAIN_BACKUPS=42
+                  SNAPSHOT_WAIT_TIMEOUT=120
+                  MAX_ATTEMPTS=3
+                  CURL_CONNECT_TIMEOUT=10
+                  CURL_MAX_TIME=30
+                  CREATE_POLL_ATTEMPTS=15
+                  CREATE_POLL_SLEEP=2
+                  MISSING_CR_RETRY_SLEEP=10
+                  POLL_SLEEP=10
+                  MAX_STALL_TICKS=30
+                  MAX_POLL_TICKS=90
+                  CLEANUP_TIMEOUT=120
+                  RETRY_BACKOFF=60
+                  PRUNE_DELETE_TIMEOUT=120
+                  MAX_PRUNE_PER_RUN=5
 
                   rcon_exec() {
                     printf '%s\n' "$${RCON_PASSWORD}" | \
                       kubectl exec -i -n "$${NAMESPACE}" "$${POD}" -c minecraft -- \
                       sh -c 'IFS= read -r pw && RCON_PASSWORD="$${pw}" exec rcon-cli "$$@"' -- "$$@"
+                  }
+
+                  # Matches Backup CRs owned by minecraft-backup (app=minecraft-backup or legacy mc-snap-*),
+                  # and never matches Longhorn RecurringJob backups (spec.labels.RecurringJob is set).
+                  list_mc_backups() {
+                    local filter_state="$${1:-}"
+                    local raw b_name b_app b_rj b_snap b_state
+                    raw=$$(kubectl get backups.longhorn.io -n "$${LONGHORN_NS}" \
+                      -l "backup-volume=$${VOL}" \
+                      --sort-by=.metadata.creationTimestamp \
+                      -o jsonpath='{range .items[*]}{.metadata.name}{"|"}{.spec.labels.app}{"|"}{.spec.labels.RecurringJob}{"|"}{.spec.snapshotName}{"|"}{.status.state}{"\n"}{end}') || return 1
+                    while IFS='|' read -r b_name b_app b_rj b_snap b_state; do
+                      [ -z "$${b_name}" ] && continue
+                      [ -n "$${b_rj}" ] && continue
+                      case "$${b_app}:$${b_snap}" in
+                        minecraft-backup:*|:mc-snap-*) ;;
+                        *) continue ;;
+                      esac
+                      if [ -n "$${filter_state}" ] && [ "$${b_state}" != "$${filter_state}" ]; then
+                        continue
+                      fi
+                      printf '%s\n' "$${b_name}"
+                    done <<< "$${raw}"
                   }
 
                   echo "==> 1. Checking if Minecraft server pod is Running..."
@@ -192,7 +229,7 @@ spec:
                   kubectl wait --for=jsonpath='{.status.readyToUse}'=true \
                     "snapshot.longhorn.io/$${SNAP_NAME}" \
                     -n "$${LONGHORN_NS}" \
-                    --timeout=120s
+                    --timeout="$${SNAPSHOT_WAIT_TIMEOUT}s"
 
                   echo "==> 5. Snapshot is readyToUse. Re-enabling autosave..."
                   rcon_exec save-on
@@ -213,9 +250,6 @@ spec:
                   fi
 
                   echo "==> 7. Triggering and verifying S3 Backup for snapshot '$${SNAP_NAME}'..."
-                  MAX_ATTEMPTS=5
-                  MAX_STALL_TICKS=60
-                  MAX_POLL_TICKS=300
                   BACKUP_SUCCESS=false
 
                   for attempt in $$(seq 1 $${MAX_ATTEMPTS}); do
@@ -228,13 +262,21 @@ spec:
                     done
 
                     # Trigger snapshot backup via Longhorn backend API
-                    curl -fsS -X POST "http://longhorn-backend.$${LONGHORN_NS}:9500/v1/volumes/$${VOL}?action=snapshotBackup" \
+                    if ! curl -fsS --connect-timeout "$${CURL_CONNECT_TIMEOUT}" --max-time "$${CURL_MAX_TIME}" \
+                      -X POST "http://longhorn-backend.$${LONGHORN_NS}:9500/v1/volumes/$${VOL}?action=snapshotBackup" \
                       -H 'Content-Type: application/json' \
-                      -d "{\"name\":\"$${SNAP_NAME}\"}" > /dev/null
+                      -d "{\"name\":\"$${SNAP_NAME}\",\"labels\":{\"app\":\"minecraft-backup\"}}" > /dev/null; then
+                      echo "WARNING: Longhorn snapshotBackup API call failed on attempt $${attempt}/$${MAX_ATTEMPTS}."
+                      if [ "$${attempt}" -lt "$${MAX_ATTEMPTS}" ]; then
+                        echo "Waiting $${RETRY_BACKOFF}s before retry $${attempt}/$${MAX_ATTEMPTS}..."
+                        sleep "$${RETRY_BACKOFF}"
+                      fi
+                      continue
+                    fi
 
                     # Find the newly created, non-terminating Backup CR
                     BACKUP_NAME=""
-                    for i in $$(seq 1 15); do
+                    for i in $$(seq 1 $${CREATE_POLL_ATTEMPTS}); do
                       CANDIDATES=$$(kubectl get backups.longhorn.io -n "$${LONGHORN_NS}" -l "backup-volume=$${VOL}" --sort-by=.metadata.creationTimestamp -o jsonpath="{range .items[?(@.spec.snapshotName==\"$${SNAP_NAME}\")]}{.metadata.name}{\" \"}{.metadata.deletionTimestamp}{\"\n\"}{end}")
                       while IFS=' ' read -r cand_name cand_del; do
                         [ -z "$${cand_name}" ] && continue
@@ -247,12 +289,12 @@ spec:
                       if [ -n "$${BACKUP_NAME}" ]; then
                         break
                       fi
-                      sleep 2
+                      sleep "$${CREATE_POLL_SLEEP}"
                     done
 
                     if [ -z "$${BACKUP_NAME}" ]; then
-                      echo "WARNING: Could not find new Backup CR for snapshot $${SNAP_NAME} within 30s."
-                      sleep 10
+                      echo "WARNING: Could not find new Backup CR for snapshot $${SNAP_NAME} within $$((CREATE_POLL_ATTEMPTS * CREATE_POLL_SLEEP))s."
+                      sleep "$${MISSING_CR_RETRY_SLEEP}"
                       continue
                     fi
 
@@ -284,18 +326,18 @@ spec:
                       fi
 
                       if [ "$${STALL_TICKS}" -ge "$${MAX_STALL_TICKS}" ]; then
-                        echo "WARNING: Backup $${BACKUP_NAME} stalled at $${PROGRESS}% (state: '$${STATE}') for ~10m. Aborting attempt..."
+                        echo "WARNING: Backup $${BACKUP_NAME} stalled at $${PROGRESS}% (state: '$${STATE}') for ~$$((MAX_STALL_TICKS * POLL_SLEEP))s. Aborting attempt..."
                         break
                       fi
-                      sleep 10
+                      sleep "$${POLL_SLEEP}"
                     done
 
                     if [ "$${BACKUP_SUCCESS}" = "false" ]; then
                       echo "Cleaning up failed attempt CR $${BACKUP_NAME}..."
-                      kubectl delete backup.longhorn.io -n "$${LONGHORN_NS}" "$${BACKUP_NAME}" --wait=true --timeout=120s || true
+                      kubectl delete backup.longhorn.io -n "$${LONGHORN_NS}" "$${BACKUP_NAME}" --wait=true --timeout="$${CLEANUP_TIMEOUT}s" || true
                       if [ "$${attempt}" -lt "$${MAX_ATTEMPTS}" ]; then
-                        echo "Waiting 60s for S3 lock to clear before retry $${attempt}/$${MAX_ATTEMPTS}..."
-                        sleep 60
+                        echo "Waiting $${RETRY_BACKOFF}s for S3 lock to clear before retry $${attempt}/$${MAX_ATTEMPTS}..."
+                        sleep "$${RETRY_BACKOFF}"
                       fi
                     fi
                   done
@@ -305,25 +347,38 @@ spec:
                     exit 1
                   fi
 
-                  echo "==> 8. Pruning old S3 backups (retaining last $${RETAIN_BACKUPS})..."
-                  BACKUPS=$$(kubectl get backups.longhorn.io -n "$${LONGHORN_NS}" -l "backup-volume=$${VOL}" --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[*].metadata.name}')
-                  B_COUNT=$$(echo "$${BACKUPS}" | wc -w)
-                  if [ "$${B_COUNT}" -gt "$${RETAIN_BACKUPS}" ]; then
-                    B_TO_DELETE=$$((B_COUNT - RETAIN_BACKUPS))
-                    echo "Total S3 backups: $${B_COUNT}. Deleting oldest $${B_TO_DELETE}..."
-                    for b in $$(echo "$${BACKUPS}" | tr ' ' '\n' | head -n "$${B_TO_DELETE}"); do
-                      echo "  Deleting old S3 backup: $${b}"
-                      kubectl delete backup.longhorn.io -n "$${LONGHORN_NS}" "$${b}" --wait=true --timeout=600s || true
-                    done
-                  else
-                    echo "S3 backups count ($${B_COUNT}) is within retention limit ($${RETAIN_BACKUPS})."
+                  echo "==> 8. Cleaning up any lingering failed S3 backup CRs..."
+                  FAILED_BACKUPS_RAW=$$(list_mc_backups "Error")
+                  FAILED_BACKUPS=()
+                  if [ -n "$${FAILED_BACKUPS_RAW}" ]; then
+                    mapfile -t FAILED_BACKUPS <<< "$${FAILED_BACKUPS_RAW}"
                   fi
-
-                  echo "==> 9. Cleaning up any lingering failed S3 backup CRs..."
-                  FAILED_BACKUPS=$$(kubectl get backups.longhorn.io -n "$${LONGHORN_NS}" -l "backup-volume=$${VOL}" -o jsonpath='{range .items[?(@.status.state=="Error")]}{.metadata.name}{" "}{end}')
-                  for fb in $${FAILED_BACKUPS}; do
+                  for fb in "$${FAILED_BACKUPS[@]}"; do
+                    [ -z "$${fb}" ] && continue
                     echo "  Deleting failed backup CR: $${fb}"
                     kubectl delete backup.longhorn.io -n "$${LONGHORN_NS}" "$${fb}" --wait=false || true
                   done
+
+                  echo "==> 9. Pruning old completed S3 backups (retaining last $${RETAIN_BACKUPS}, max $${MAX_PRUNE_PER_RUN} per run)..."
+                  BACKUPS_RAW=$$(list_mc_backups "Completed")
+                  BACKUPS=()
+                  if [ -n "$${BACKUPS_RAW}" ]; then
+                    mapfile -t BACKUPS <<< "$${BACKUPS_RAW}"
+                  fi
+                  B_COUNT="$${#BACKUPS[@]}"
+                  if [ "$${B_COUNT}" -gt "$${RETAIN_BACKUPS}" ]; then
+                    B_TO_DELETE=$$((B_COUNT - RETAIN_BACKUPS))
+                    if [ "$${B_TO_DELETE}" -gt "$${MAX_PRUNE_PER_RUN}" ]; then
+                      B_TO_DELETE="$${MAX_PRUNE_PER_RUN}"
+                    fi
+                    echo "Total completed Minecraft S3 backups: $${B_COUNT}. Deleting oldest $${B_TO_DELETE}..."
+                    for ((idx = 0; idx < B_TO_DELETE; idx++)); do
+                      b="$${BACKUPS[idx]}"
+                      echo "  Deleting old S3 backup: $${b}"
+                      kubectl delete backup.longhorn.io -n "$${LONGHORN_NS}" "$${b}" --wait=true --timeout="$${PRUNE_DELETE_TIMEOUT}s" || true
+                    done
+                  else
+                    echo "Completed S3 backups count ($${B_COUNT}) is within retention limit ($${RETAIN_BACKUPS})."
+                  fi
 
                   echo "==> [OK] Minecraft backup, Longhorn snapshot, and S3 backup workflow completed successfully!"
