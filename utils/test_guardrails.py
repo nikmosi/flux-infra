@@ -98,6 +98,123 @@ class SecretGuardrailTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("partial.enc.yaml", result.stderr + result.stdout)
 
+    def test_rejects_trailing_or_multiline_plaintext_after_enc_in_secret_values(self) -> None:
+        cases = (
+            (
+                "trailing.enc.yaml",
+                "stringData:\n"
+                "  token: ENC[AES256_GCM,data:abc,iv:def,tag:ghi,type:str] leaked\n",
+            ),
+            (
+                "multiline.enc.yaml",
+                "stringData:\n"
+                "  token: |\n"
+                "    ENC[AES256_GCM,data:abc,iv:def,tag:ghi,type:str]\n"
+                "    leaked-plaintext\n",
+            ),
+            (
+                "bare-prefix.enc.yaml",
+                "data:\n"
+                "  token: ENC[not-valid-sops\n",
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, payload in cases:
+                with self.subTest(case=name):
+                    fixture = Path(tmp) / name
+                    fixture.write_text(
+                        "apiVersion: v1\n"
+                        "kind: Secret\n"
+                        "metadata:\n"
+                        "  name: partial\n"
+                        f"{payload}"
+                        "sops:\n"
+                        "  version: 3.13.1\n",
+                        encoding="utf-8",
+                    )
+                    result = _run_guardrail(fixture)
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(name, result.stderr + result.stdout)
+
+    def test_rejects_trailing_or_multiline_plaintext_after_enc_in_last_applied(self) -> None:
+        cases = (
+            (
+                "trailing-annotation.enc.yaml",
+                "    kubectl.kubernetes.io/last-applied-configuration: "
+                "ENC[AES256_GCM,data:abc,iv:def,tag:ghi,type:str] leaked\n",
+            ),
+            (
+                "multiline-annotation.enc.yaml",
+                "    kubectl.kubernetes.io/last-applied-configuration: |\n"
+                "      ENC[AES256_GCM,data:abc,iv:def,tag:ghi,type:str]\n"
+                "      leaked-plaintext\n",
+            ),
+            (
+                "bare-prefix-annotation.enc.yaml",
+                "    kubectl.kubernetes.io/last-applied-configuration: ENC[not-valid-sops\n",
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, annotation in cases:
+                with self.subTest(case=name):
+                    fixture = Path(tmp) / name
+                    fixture.write_text(
+                        "apiVersion: v1\n"
+                        "kind: Secret\n"
+                        "metadata:\n"
+                        "  name: leaked\n"
+                        "  annotations:\n"
+                        f"{annotation}"
+                        "stringData:\n"
+                        "  token: ENC[AES256_GCM,data:abc,iv:def,tag:ghi,type:str]\n"
+                        "sops:\n"
+                        "  version: 3.13.1\n",
+                        encoding="utf-8",
+                    )
+                    result = _run_guardrail(fixture)
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("last-applied-configuration", result.stderr + result.stdout)
+
+    def test_rejects_non_map_secret_payload_in_sops_secret(self) -> None:
+        cases = (
+            ("scalar-data.enc.yaml", "data: plaintext-secret\n"),
+            ("list-data.enc.yaml", "data:\n  - plaintext-secret\n"),
+            ("scalar-stringdata.enc.yaml", "stringData: plaintext-secret\n"),
+            ("list-stringdata.enc.yaml", "stringData:\n  - plaintext-secret\n"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, payload in cases:
+                with self.subTest(case=name):
+                    fixture = Path(tmp) / name
+                    fixture.write_text(
+                        "apiVersion: v1\n"
+                        "kind: Secret\n"
+                        "metadata:\n"
+                        "  name: malformed\n"
+                        f"{payload}"
+                        "sops:\n"
+                        "  version: 3.13.1\n",
+                        encoding="utf-8",
+                    )
+                    result = _run_guardrail(fixture)
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(name, result.stderr + result.stdout)
+
+            null_payload = Path(tmp) / "null-payload.enc.yaml"
+            null_payload.write_text(
+                "apiVersion: v1\n"
+                "kind: Secret\n"
+                "metadata:\n"
+                "  name: empty\n"
+                "data: null\n"
+                "stringData:\n"
+                "sops:\n"
+                "  version: 3.13.1\n",
+                encoding="utf-8",
+            )
+            result = _run_guardrail(null_payload)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_accepts_properly_encrypted_sops_secret(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Path(tmp) / "valid.enc.yaml"
@@ -152,6 +269,14 @@ class SecretGuardrailTests(unittest.TestCase):
     def test_real_repository_passes_guardrail(self) -> None:
         result = _run_guardrail()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_ci_pins_trufflehog_action_to_full_commit_sha_with_version_comment(self) -> None:
+        ci_text = (REPO_ROOT / ".github" / "workflows" / "ci.yaml").read_text(encoding="utf-8")
+        self.assertRegex(
+            ci_text,
+            r"(?m)^\s*uses:\s*trufflesecurity/trufflehog@[0-9a-f]{40}\s+#\s*v\d+\.\d+\.\d+\s*$",
+            "CI must pin trufflesecurity/trufflehog to a 40-char commit SHA with a version comment",
+        )
 
 
 class SharedValidatorTests(unittest.TestCase):
