@@ -10,5 +10,16 @@
   },
   "ignorePaths": [
     "**/*.enc.yaml"
+  ],
+  "packageRules": [
+    {
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "/^zot\\.xinfra\\.ru\\//"
+      ],
+      "enabled": false
+    }
   ]
 }
