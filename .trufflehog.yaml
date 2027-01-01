@@ -5,6 +5,4 @@ sources:
     connection:
       "@type": type.googleapis.com/sources.Git
       uri: file://.
-      # Pre-scrub baseline; remove base after history rewrite (#11)
-      base: 7cb2df500202719da62f05b59137cf8dc5e7ec40
       head: HEAD
