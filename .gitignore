@@ -51,4 +51,5 @@ Thumbs.db
 *.7z
 mods/
 .superpowers/
+docs/superpowers/
 .worktrees/
