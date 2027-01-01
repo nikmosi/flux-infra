@@ -41,11 +41,16 @@ jobs:
           else
             range="HEAD~1..HEAD"
           fi
-          bad="$(git log "$range" --format='%H %an <%ae>' | grep -iE '(^| )Test User |@example\.(com|org|net)>' || true)"
-          if [[ -n "$bad" ]]; then
+          authors="$(git log "$range" --format='%H %an <%ae>')"
+          if bad="$(grep -iE '(^| )Test User |@example\.(com|org|net)>' <<< "$authors")"; then
             echo "ERROR: placeholder commit author detected:" >&2
             echo "$bad" >&2
             exit 1
+          else
+            rc=$?
+            if (( rc != 1 )); then
+              exit "$rc"
+            fi
           fi
 
       - name: TruffleHog secret scan
@@ -58,8 +63,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       KUBECONFORM_VERSION: v0.8.0
+      KUBERNETES_VALIDATE_VERSION: "1.37.0"
       KUSTOMIZE_VERSION: v5.8.3
       NIXFMT_VERSION: v1.5.0
+      YAMLLINT_VERSION: "1.38.0"
       YQ_VERSION: v4.53.3
     steps:
       - name: Checkout
@@ -74,8 +81,8 @@ jobs:
           mkdir -p "$HOME/.local/bin"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-          uv tool install yamllint
-          uv tool install kubernetes-validate
+          uv tool install "yamllint==${YAMLLINT_VERSION}"
+          uv tool install "kubernetes-validate==${KUBERNETES_VALIDATE_VERSION}"
 
           curl -fsSL "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
             | tar -xz -C "$HOME/.local/bin" kubeconform

@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -278,6 +279,97 @@ class SecretGuardrailTests(unittest.TestCase):
             "CI must pin trufflesecurity/trufflehog to a 40-char commit SHA with a version comment",
         )
 
+    def test_ci_pins_yamllint_and_kubernetes_validate_versions(self) -> None:
+        ci = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yaml").read_text("utf-8"))
+        validate_job = ci["jobs"]["validate"]
+        env = validate_job["env"]
+        install_step = next(
+            step["run"]
+            for step in validate_job["steps"]
+            if step["name"] == "Install validation tools"
+        )
+        for env_key, pkg in (
+            ("YAMLLINT_VERSION", "yamllint"),
+            ("KUBERNETES_VALIDATE_VERSION", "kubernetes-validate"),
+        ):
+            self.assertIn(env_key, env, f"CI validate job must define {env_key}")
+            self.assertRegex(str(env[env_key]), r"^\d+\.\d+\.\d+$")
+            self.assertIn(f'uv tool install "{pkg}==${{{env_key}}}"', install_step)
+
+    def test_ci_commit_author_check_fails_closed_on_git_log_error(self) -> None:
+        ci = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yaml").read_text("utf-8"))
+        script = next(
+            step["run"]
+            for step in ci["jobs"]["secrets"]["steps"]
+            if step["name"] == "Check commit authors"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            env = {
+                **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+                "GIT_AUTHOR_NAME": "Real User",
+                "GIT_AUTHOR_EMAIL": "real@xinfra.ru",
+                "GIT_COMMITTER_NAME": "Real User",
+                "GIT_COMMITTER_EMAIL": "real@xinfra.ru",
+            }
+            def run_git(*args: str, git_env: dict[str, str] = env) -> None:
+                subprocess.run(
+                    ["git", *args],
+                    cwd=repo,
+                    env=git_env,
+                    check=True,
+                    capture_output=True,
+                )
+
+            def run_check(event: str, base_ref: str = "") -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    ["bash", "-c", textwrap.dedent(script)],
+                    cwd=repo,
+                    env={
+                        **env,
+                        "GITHUB_EVENT_NAME": event,
+                        "GITHUB_BASE_REF": base_ref,
+                        "GITHUB_BEFORE": "",
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+            run_git("init", "-b", "main")
+            (repo / "a.txt").write_text("one\n", encoding="utf-8")
+            run_git("add", "a.txt")
+            run_git("commit", "-m", "init")
+
+            bad_ref_result = run_check("pull_request", base_ref="nonexistent")
+            self.assertNotEqual(
+                bad_ref_result.returncode,
+                0,
+                "commit-author check must fail when git log range is invalid",
+            )
+
+            (repo / "a.txt").write_text("two\n", encoding="utf-8")
+            run_git("add", "a.txt")
+            run_git("commit", "-m", "second")
+            clean_result = run_check("workflow_dispatch")
+            self.assertEqual(clean_result.returncode, 0, clean_result.stdout + clean_result.stderr)
+
+            (repo / "a.txt").write_text("three\n", encoding="utf-8")
+            run_git("add", "a.txt")
+            run_git(
+                "commit",
+                "-m",
+                "placeholder",
+                git_env={
+                    **env,
+                    "GIT_AUTHOR_NAME": "Test User",
+                    "GIT_AUTHOR_EMAIL": "test@example.com",
+                },
+            )
+            placeholder_result = run_check("workflow_dispatch")
+            self.assertNotEqual(placeholder_result.returncode, 0)
+            self.assertIn("placeholder commit author", placeholder_result.stderr)
+
 
 class SharedValidatorTests(unittest.TestCase):
     def test_validate_rendered_accepts_valid_manifest_and_respects_schema_env(self) -> None:
@@ -295,6 +387,36 @@ class SharedValidatorTests(unittest.TestCase):
             )
             result = _run_script(VALIDATE_RENDERED_SCRIPT, manifest, env=env)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_validate_rendered_enables_kubeconform_schema_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stub_bin = root / "bin"
+            stub_bin.mkdir()
+            log_file = root / "kubeconform.args"
+            cache_dir = root / "schema-cache"
+            stub = stub_bin / "kubeconform"
+            stub.write_text(
+                f"#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> {str(log_file)!r}\n",
+                encoding="utf-8",
+            )
+            stub.chmod(0o755)
+            manifest = root / "cm.yaml"
+            manifest.write_text(
+                "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo\n",
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env["PATH"] = f"{stub_bin}:{env['PATH']}"
+            env["KUBECONFORM_CACHE_DIR"] = str(cache_dir)
+            result = _run_script(VALIDATE_RENDERED_SCRIPT, manifest, env=env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(
+                cache_dir.is_dir(),
+                "cache directory must be created before kubeconform runs",
+            )
+            args = log_file.read_text(encoding="utf-8")
+            self.assertIn(f"-cache {cache_dir}", args)
 
     def test_validate_rendered_accepts_multiple_files_without_leading_separator(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -365,6 +487,22 @@ class SharedValidatorTests(unittest.TestCase):
             )
             result = _run_script(VALIDATE_KUSTOMIZE_SCRIPT, cwd=root)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_validate_kustomize_fails_on_broken_overlay(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            overlay = root / "clusters/demo"
+            overlay.mkdir(parents=True)
+            (overlay / "kustomization.yaml").write_text(
+                "apiVersion: kustomize.config.k8s.io/v1beta1\n"
+                "kind: Kustomization\n"
+                "resources:\n"
+                "  - missing.yaml\n",
+                encoding="utf-8",
+            )
+            result = _run_script(VALIDATE_KUSTOMIZE_SCRIPT, cwd=root)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("missing.yaml", result.stderr)
 
     def test_validate_flux_discovers_multi_document_stages_and_skips_external_source(
         self,
@@ -478,6 +616,43 @@ class SharedValidatorTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("missing path", result.stderr)
 
+    def test_validate_flux_fails_on_empty_spec_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stages_dir = root / "clusters/demo/kustomizations"
+            stages_dir.mkdir(parents=True)
+            (stages_dir / "stages.yaml").write_text(
+                "apiVersion: kustomize.toolkit.fluxcd.io/v1\n"
+                "kind: Kustomization\n"
+                "metadata:\n"
+                "  name: empty-path-stage\n"
+                "  namespace: flux-system\n"
+                "spec:\n"
+                "  interval: 10m\n"
+                '  path: ""\n'
+                "  prune: true\n"
+                "  sourceRef:\n"
+                "    kind: GitRepository\n"
+                "    name: flux-system\n",
+                encoding="utf-8",
+            )
+            result = _run_script(VALIDATE_FLUX_SCRIPT, cwd=root)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("empty spec.path", result.stderr)
+
+    def test_validate_flux_fails_when_no_local_kustomizations_exist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app_dir = root / "clusters/demo"
+            app_dir.mkdir(parents=True)
+            (app_dir / "cm.yaml").write_text(
+                "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: lonely\n",
+                encoding="utf-8",
+            )
+            result = _run_script(VALIDATE_FLUX_SCRIPT, cwd=root)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("No local Flux Kustomization", result.stderr)
+
     def test_validate_flux_fails_closed_on_malformed_yaml(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -511,6 +686,56 @@ class SharedValidatorTests(unittest.TestCase):
             )
             result = _run_script(VALIDATE_FLUX_SCRIPT, cwd=root)
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_validate_flux_skips_duplicate_standalone_flux_crd_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stub_bin = root / "bin"
+            stub_bin.mkdir()
+            log_file = root / "kubeconform.calls"
+            stub = stub_bin / "kubeconform"
+            stub.write_text(
+                f"#!/usr/bin/env bash\nprintf 'call\\n' >> {str(log_file)!r}\n",
+                encoding="utf-8",
+            )
+            stub.chmod(0o755)
+
+            infra = root / "clusters/demo/infra"
+            infra.mkdir(parents=True)
+            (infra / "cm.yaml").write_text(
+                "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: infra\n",
+                encoding="utf-8",
+            )
+            (infra / "kustomization.yaml").write_text(
+                "apiVersion: kustomize.config.k8s.io/v1beta1\n"
+                "kind: Kustomization\n"
+                "resources:\n"
+                "  - cm.yaml\n",
+                encoding="utf-8",
+            )
+            stages_dir = root / "clusters/demo/kustomizations"
+            stages_dir.mkdir(parents=True)
+            (stages_dir / "stages.yaml").write_text(
+                "apiVersion: kustomize.toolkit.fluxcd.io/v1\n"
+                "kind: Kustomization\n"
+                "metadata:\n"
+                "  name: infra\n"
+                "  namespace: flux-system\n"
+                "spec:\n"
+                "  interval: 10m\n"
+                "  path: ./clusters/demo/infra\n"
+                "  prune: true\n"
+                "  sourceRef:\n"
+                "    kind: GitRepository\n"
+                "    name: flux-system\n",
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env["PATH"] = f"{stub_bin}:{env['PATH']}"
+            result = _run_script(VALIDATE_FLUX_SCRIPT, cwd=root, env=env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            calls = log_file.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(calls), 1, f"expected 1 validation pass, got {len(calls)}")
 
     def test_pre_commit_hooks_cover_cluster_manifests_and_capital_k_kustomization(
         self,
@@ -556,6 +781,18 @@ class SharedValidatorTests(unittest.TestCase):
             matches("observability-manifests", "utils/verify_observability.py"),
             "observability-manifests should trigger on utils/verify_observability.py",
         )
+
+        for path in (
+            "clusters/my-cluster/infrastructure/cilium/helm.yaml",
+            "clusters/my-cluster/releases/apps/app.yml",
+            "clusters/my-cluster/Kustomization",
+            "clusters/my-cluster/secrets/app.enc.yaml",
+            ".github/workflows/ci.yaml",
+        ):
+            self.assertTrue(
+                matches("python-utils", path),
+                f"python-utils should trigger on {path}",
+            )
 
 
 class TruffleHogPrePushTests(unittest.TestCase):

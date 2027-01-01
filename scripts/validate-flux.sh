@@ -71,14 +71,3 @@ if (( flux_kustomizations == 0 )); then
 fi
 
 echo "Validated $flux_kustomizations Flux Kustomization(s)."
-
-# 2. Validate individual Flux CRD files
-mapfile -d "" -t files < <(
-  grep -rlZ \
-    -E '^(apiVersion: (source|kustomize|helm|notification|image)\.toolkit\.fluxcd\.io/|kind: (GitRepository|OCIRepository|Bucket|Kustomization|HelmRelease|Alert|Provider|Receiver|ImageRepository|ImagePolicy|ImageUpdateAutomation)$)' \
-    clusters --include='*.yaml' --include='*.yml' || true
-)
-
-if (( ${#files[@]} > 0 )); then
-  "$script_dir/validate-kubernetes.sh" "${files[@]}"
-fi

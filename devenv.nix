@@ -10,7 +10,6 @@ in
 {
   packages = [
     pkgs.git
-    pkgs.nushell
     pkgs.trufflehog
     pkgs.kubectl
     pkgs.kubernetes-helm
@@ -22,7 +21,6 @@ in
     pkgs.fluxcd
     pkgs.nixfmt
     pkgs.shellcheck
-    pkgs.kind
     pkgs.k9s
     pkgs.age
     pkgs.sops
@@ -101,7 +99,7 @@ in
       enable = true;
       name = "Python utils lint, typecheck & tests";
       entry = "validate-utils";
-      files = "^(utils/(.*\\.py|pyproject\\.toml)|scripts/.*\\.sh)$";
+      files = "^(utils/(.*\\.py|pyproject\\.toml)|scripts/.*\\.sh|clusters/(.*\\.ya?ml|(.*/)?Kustomization)|\\.github/workflows/.*\\.ya?ml)$";
       pass_filenames = false;
     };
 
