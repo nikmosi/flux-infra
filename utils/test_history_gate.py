@@ -10,6 +10,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+import check_history_gate
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GATE_SCRIPT = REPO_ROOT / "utils" / "check_history_gate.py"
@@ -427,6 +430,73 @@ class HistoryGateTests(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn(f"FAIL: 1 history gate finding(s) in {self.repo}", res.stderr)
         self.assertIn(f"PASS: 0 history gate findings in {clean_repo}", res.stdout)
+
+    def test_scans_blobs_with_single_batched_cat_file_process(self) -> None:
+        (self.repo / "clean.yaml").write_text("apiVersion: v1\nkind: ConfigMap\n", encoding="utf-8")
+        (self.repo / "empty.txt").write_text("", encoding="utf-8")
+        (self.repo / "image.bin").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00payload")
+        secret_file = self.repo / "historical-secret.yaml"
+        secret_file.write_text(
+            "apiVersion: v1\nkind: Secret\nmetadata:\n  name: hist\nstringData:\n  k: v\n",
+            encoding="utf-8",
+        )
+        (self.repo / "notes.txt").write_text("endpoint: 198.51.100.99\n", encoding="utf-8")
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "feat: add mixed blobs")
+
+        secret_file.unlink()
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-m", "fix: remove secret")
+
+        config = check_history_gate.GateConfig(forbidden_literals=("198.51.100.99",))
+        with (
+            patch.object(
+                check_history_gate.subprocess, "run", wraps=subprocess.run
+            ) as mock_run,
+            patch.object(
+                check_history_gate.subprocess, "Popen", wraps=subprocess.Popen
+            ) as mock_popen,
+        ):
+            findings = check_history_gate.scan_repository(
+                self.repo,
+                config,
+                skip_trufflehog=True,
+            )
+
+        categories = {f.category for f in findings}
+        self.assertIn("plaintext-secret", categories)
+        self.assertIn("forbidden-content", categories)
+
+        per_blob_calls = [
+            call.args[0]
+            for call in mock_run.call_args_list
+            if call.args and "cat-file" in call.args[0] and "blob" in call.args[0]
+        ]
+        self.assertEqual(
+            per_blob_calls,
+            [],
+            f"unexpected per-blob cat-file calls: {per_blob_calls}",
+        )
+
+        batch_calls = [
+            call.args[0]
+            for call in mock_popen.call_args_list
+            if call.args and "cat-file" in call.args[0] and "--batch" in call.args[0]
+        ]
+        self.assertEqual(
+            len(batch_calls),
+            1,
+            f"expected 1 batched cat-file call, got {batch_calls}",
+        )
+
+    def test_handles_empty_commit_without_blobs(self) -> None:
+        _git(self.repo, "commit", "--allow-empty", "-m", "chore: empty")
+        findings = check_history_gate.scan_repository(
+            self.repo,
+            check_history_gate.GateConfig(),
+            skip_trufflehog=True,
+        )
+        self.assertEqual(findings, [])
 
 
 if __name__ == "__main__":

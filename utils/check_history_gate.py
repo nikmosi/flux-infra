@@ -9,10 +9,12 @@ import json
 import re
 import subprocess
 import sys
+import threading
 from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import yaml
 
@@ -274,6 +276,69 @@ def _check_all_paths(repo: Path, config: GateConfig) -> list[Finding]:
     return findings
 
 
+def _read_exact(stream: IO[bytes], size: int) -> bytes:
+    chunks: list[bytes] = []
+    remaining = size
+    while remaining > 0:
+        chunk = stream.read(remaining)
+        if not chunk:
+            raise RuntimeError(
+                f"Unexpected EOF from git cat-file --batch ({remaining} bytes remaining)"
+            )
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def _iter_blobs(repo: Path, blob_shas: list[str]) -> Iterator[tuple[str, bytes]]:
+    if not blob_shas:
+        return
+    cmd = ["git", "-C", str(repo), "cat-file", "--batch"]
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert proc.stdin is not None
+    assert proc.stdout is not None
+    assert proc.stderr is not None
+
+    payload = ("\n".join(blob_shas) + "\n").encode("utf-8")
+
+    def _feed_stdin(stdin: IO[bytes]) -> None:
+        try:
+            stdin.write(payload)
+        except BrokenPipeError:
+            pass
+        finally:
+            stdin.close()
+
+    writer = threading.Thread(target=_feed_stdin, args=(proc.stdin,), daemon=True)
+    writer.start()
+    try:
+        while True:
+            header_line = proc.stdout.readline()
+            if not header_line:
+                break
+            parts = header_line.decode("utf-8", errors="replace").strip().split()
+            if len(parts) < 3 or parts[1] == "missing":
+                continue
+            sha, obj_type, size_str = parts[0], parts[1], parts[2]
+            blob = _read_exact(proc.stdout, int(size_str))
+            _read_exact(proc.stdout, 1)  # trailing LF delimiter
+            if obj_type == "blob":
+                yield sha, blob
+    finally:
+        proc.stdout.close()
+        stderr_bytes = proc.stderr.read()
+        proc.stderr.close()
+        writer.join()
+        returncode = proc.wait()
+    if returncode != 0:
+        raise subprocess.CalledProcessError(returncode, cmd, stderr=stderr_bytes)
+
+
 def _check_blobs(repo: Path, config: GateConfig) -> list[Finding]:
     findings: list[Finding] = []
     rev_list = _git(repo, "rev-list", "--objects", "--all").decode("utf-8", errors="replace")
@@ -298,11 +363,9 @@ def _check_blobs(repo: Path, config: GateConfig) -> list[Finding]:
             if len(entry_parts) == 2:
                 obj_types[entry_parts[0]] = entry_parts[1]
 
-    for sha in shas:
-        if obj_types.get(sha) != "blob":
-            continue
+    blob_shas = [sha for sha in shas if obj_types.get(sha) == "blob"]
+    for sha, blob in _iter_blobs(repo, blob_shas):
         paths = sorted(blob_paths[sha])
-        blob = _git(repo, "cat-file", "blob", sha)
         if b"\x00" in blob[:4096]:
             continue
         text = blob.decode("utf-8", errors="ignore")
