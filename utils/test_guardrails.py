@@ -459,6 +459,28 @@ class SharedValidatorTests(unittest.TestCase):
             args = log_file.read_text(encoding="utf-8")
             self.assertIn(f"-cache {cache_dir}", args)
 
+    def test_validate_rendered_falls_back_when_home_and_cache_env_are_unset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_file = root / "kubeconform.args"
+            tmp_fallback = root / "tmp-fallback"
+            tmp_fallback.mkdir()
+            env = _make_kubeconform_stub_env(root, log_file)
+            for key in ("KUBECONFORM_CACHE_DIR", "XDG_CACHE_HOME", "HOME"):
+                env.pop(key, None)
+            env["TMPDIR"] = str(tmp_fallback)
+            manifest = root / "cm.yaml"
+            manifest.write_text(
+                "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo\n",
+                encoding="utf-8",
+            )
+            result = _run_script(VALIDATE_RENDERED_SCRIPT, manifest, env=env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            expected_cache = tmp_fallback / ".cache" / "kubeconform"
+            self.assertTrue(expected_cache.is_dir())
+            args = log_file.read_text(encoding="utf-8")
+            self.assertIn(f"-cache {expected_cache}", args)
+
     def test_validate_rendered_accepts_multiple_files_without_leading_separator(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             first = Path(tmp) / "first.yaml"
@@ -806,16 +828,11 @@ class SharedValidatorTests(unittest.TestCase):
 
 
 class TruffleHogPrePushTests(unittest.TestCase):
-    _clean_git_env = staticmethod(_clean_git_env)
-
-    def _git(self, repo: Path, *args: str) -> str:
-        return _git(repo, *args)
-
     def _init_repo(self, path: Path) -> None:
         path.mkdir(parents=True, exist_ok=True)
-        self._git(path, "init", "-b", "main")
-        self._git(path, "config", "user.name", "Test User")
-        self._git(path, "config", "user.email", "test@example.com")
+        _git(path, "init", "-b", "main")
+        _git(path, "config", "user.name", "Test User")
+        _git(path, "config", "user.email", "test@example.com")
 
     def _run_trufflehog_stub(
         self,
@@ -830,7 +847,7 @@ class TruffleHogPrePushTests(unittest.TestCase):
             encoding="utf-8",
         )
         stub.chmod(0o755)
-        env = self._clean_git_env()
+        env = _clean_git_env()
         env["TRUFFLEHOG_BIN"] = str(stub)
         if extra_env:
             env.update(extra_env)
@@ -843,25 +860,25 @@ class TruffleHogPrePushTests(unittest.TestCase):
             root = Path(tmp)
             origin = root / "origin.git"
             origin.mkdir()
-            self._git(origin, "init", "--bare", "-b", "main")
+            _git(origin, "init", "--bare", "-b", "main")
 
             repo = root / "repo"
             self._init_repo(repo)
-            self._git(repo, "remote", "add", "origin", str(origin))
+            _git(repo, "remote", "add", "origin", str(origin))
 
             (repo / "file.txt").write_text("base\n", encoding="utf-8")
-            self._git(repo, "add", ".")
-            self._git(repo, "commit", "-m", "chore: base")
-            base_sha = self._git(repo, "rev-parse", "HEAD")
-            self._git(repo, "push", "-u", "origin", "main")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "chore: base")
+            base_sha = _git(repo, "rev-parse", "HEAD")
+            _git(repo, "push", "-u", "origin", "main")
 
             (repo / "file.txt").write_text("commit 2\n", encoding="utf-8")
-            self._git(repo, "add", ".")
-            self._git(repo, "commit", "-m", "feat: second")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "feat: second")
 
             (repo / "file.txt").write_text("commit 3\n", encoding="utf-8")
-            self._git(repo, "add", ".")
-            self._git(repo, "commit", "-m", "feat: third")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "feat: third")
 
             self.assertEqual(
                 self._run_trufflehog_stub(root, repo),
@@ -873,27 +890,27 @@ class TruffleHogPrePushTests(unittest.TestCase):
             root = Path(tmp)
             origin = root / "origin.git"
             origin.mkdir()
-            self._git(origin, "init", "--bare", "-b", "main")
+            _git(origin, "init", "--bare", "-b", "main")
 
             repo = root / "repo"
             self._init_repo(repo)
-            self._git(repo, "remote", "add", "origin", str(origin))
+            _git(repo, "remote", "add", "origin", str(origin))
 
             (repo / "file.txt").write_text("base\n", encoding="utf-8")
-            self._git(repo, "add", ".")
-            self._git(repo, "commit", "-m", "chore: base")
-            base_sha = self._git(repo, "rev-parse", "HEAD")
-            self._git(repo, "push", "-u", "origin", "main")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "chore: base")
+            base_sha = _git(repo, "rev-parse", "HEAD")
+            _git(repo, "push", "-u", "origin", "main")
 
-            self._git(repo, "checkout", "-b", "feat/new-branch")
+            _git(repo, "checkout", "-b", "feat/new-branch")
             (repo / "file.txt").write_text("branch commit 1\n", encoding="utf-8")
-            self._git(repo, "add", ".")
-            self._git(repo, "commit", "-m", "feat: first on branch")
-            first_branch_sha = self._git(repo, "rev-parse", "HEAD")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "feat: first on branch")
+            first_branch_sha = _git(repo, "rev-parse", "HEAD")
 
             (repo / "file.txt").write_text("branch commit 2\n", encoding="utf-8")
-            self._git(repo, "add", ".")
-            self._git(repo, "commit", "-m", "feat: second on branch")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "feat: second on branch")
 
             self.assertEqual(
                 self._run_trufflehog_stub(
@@ -919,13 +936,13 @@ class TruffleHogPrePushTests(unittest.TestCase):
             self._init_repo(repo)
 
             (repo / "file.txt").write_text("first\n", encoding="utf-8")
-            self._git(repo, "add", ".")
-            self._git(repo, "commit", "-m", "chore: first")
-            first_sha = self._git(repo, "rev-parse", "HEAD")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "chore: first")
+            first_sha = _git(repo, "rev-parse", "HEAD")
 
             (repo / "file.txt").write_text("second\n", encoding="utf-8")
-            self._git(repo, "add", ".")
-            self._git(repo, "commit", "-m", "feat: second")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "feat: second")
 
             self.assertEqual(
                 self._run_trufflehog_stub(root, repo),
@@ -939,8 +956,8 @@ class TruffleHogPrePushTests(unittest.TestCase):
             self._init_repo(repo)
 
             (repo / "file.txt").write_text("only\n", encoding="utf-8")
-            self._git(repo, "add", ".")
-            self._git(repo, "commit", "-m", "chore: initial")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "chore: initial")
 
             self.assertEqual(
                 self._run_trufflehog_stub(root, repo),

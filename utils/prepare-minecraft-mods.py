@@ -337,6 +337,26 @@ def classify_archive_mods(
     return result
 
 
+def _atomic_write_bytes(dest: Path, data: bytes) -> None:
+    """Atomically write bytes to dest with fsync and 0o644 permissions."""
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{dest.name}.",
+        suffix=".tmp",
+        dir=dest.parent,
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, dest)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def download_utility(
     utility: UtilityMod,
     target_dir: Path,
@@ -381,22 +401,7 @@ def download_utility(
                 else:
                     dest_file = target_path
 
-                fd, tmp_name = tempfile.mkstemp(
-                    prefix=f".{dest_file.name}.",
-                    suffix=".tmp",
-                    dir=target_dir,
-                )
-                tmp_path = Path(tmp_name)
-                try:
-                    with os.fdopen(fd, "wb") as f:
-                        f.write(data)
-                        f.flush()
-                        os.fsync(f.fileno())
-                    os.chmod(tmp_path, 0o644)
-                    os.replace(tmp_path, dest_file)
-                except BaseException:
-                    tmp_path.unlink(missing_ok=True)
-                    raise
+                _atomic_write_bytes(dest_file, data)
 
                 return (
                     True,
@@ -469,25 +474,35 @@ def extract_server_mods(
 
         if stage_dir is not None:
             backup_dir: Path | None = None
-            if target_dir.exists() or target_dir.is_symlink():
+            if os.path.lexists(target_dir):
                 backup_dir = Path(
                     tempfile.mkdtemp(
                         prefix=f".{target_dir.name}.bak.",
                         dir=target_dir.parent,
                     )
                 )
+                created_backup_dir = True
                 if target_dir.is_symlink() or not target_dir.is_dir():
                     backup_dir.rmdir()
-                os.rename(target_dir, backup_dir)
+                    created_backup_dir = False
+                try:
+                    os.rename(target_dir, backup_dir)
+                except BaseException:
+                    if created_backup_dir:
+                        backup_dir.rmdir()
+                    raise
             try:
                 os.rename(stage_dir, target_dir)
             except BaseException:
-                if backup_dir is not None and backup_dir.exists():
+                if backup_dir is not None and os.path.lexists(backup_dir):
                     os.rename(backup_dir, target_dir)
                 raise
             stage_dir = None
             if backup_dir is not None:
-                shutil.rmtree(backup_dir)
+                if backup_dir.is_symlink() or not backup_dir.is_dir():
+                    backup_dir.unlink()
+                else:
+                    shutil.rmtree(backup_dir)
 
         msg = (
             f"Extraction completed in {elapsed:.1f}s: "
@@ -576,37 +591,37 @@ def patch_connectivity_config(target_dir: Path) -> None:
 
                 raw_whitelist = malformed.get("proxywhitelist")
                 if raw_whitelist is None:
-                    whitelist: set[object] = set()
+                    whitelist_items: list[object] = []
                 elif isinstance(raw_whitelist, list):
-                    whitelist = set(raw_whitelist)
+                    whitelist_items = raw_whitelist
                 else:
                     raise ValueError("malformedtraffic.proxywhitelist must be a JSON list or null")
 
-                loopbacks = {"127.0.0.1", "::1", "0:0:0:0:0:0:0:1"}
-                sorted_whitelist = sorted(whitelist | loopbacks, key=str)
-                if raw_whitelist != sorted_whitelist:
+                loopbacks = ("127.0.0.1", "::1", "0:0:0:0:0:0:0:1")
+                seen: dict[tuple[type[object], object], object] = {}
+                for item in whitelist_items:
+                    if isinstance(item, (dict, list)):
+                        raise ValueError(
+                            "malformedtraffic.proxywhitelist entries must be scalar JSON values"
+                        )
+                    seen.setdefault((type(item), item), item)
+                for ip in loopbacks:
+                    seen.setdefault((str, ip), ip)
+
+                sorted_whitelist = sorted(
+                    seen.values(),
+                    key=lambda item: (str(item), type(item).__name__),
+                )
+                if raw_whitelist is None or [
+                    (type(x), x) for x in whitelist_items
+                ] != [(type(x), x) for x in sorted_whitelist]:
                     malformed["proxywhitelist"] = sorted_whitelist
                     changed = True
 
                 if changed:
                     data["malformedtraffic"] = malformed
                     payload = json.dumps(data, indent=2, sort_keys=True) + "\n"
-                    fd, tmp_name = tempfile.mkstemp(
-                        prefix=f".{cfg.name}.",
-                        suffix=".tmp",
-                        dir=cfg.parent,
-                    )
-                    tmp_path = Path(tmp_name)
-                    try:
-                        with os.fdopen(fd, "w", encoding="utf-8") as f:
-                            f.write(payload)
-                            f.flush()
-                            os.fsync(f.fileno())
-                        os.chmod(tmp_path, 0o644)
-                        os.replace(tmp_path, cfg)
-                    except BaseException:
-                        tmp_path.unlink(missing_ok=True)
-                        raise
+                    _atomic_write_bytes(cfg, payload.encode("utf-8"))
                     print(
                         f"  [OK] Patched {cfg.name}: disabled malformed traffic check"
                     )
