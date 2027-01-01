@@ -203,11 +203,15 @@ spec:
           searchNamespace: ALL
           label: grafana_dashboard
           labelValue: "1"
+          env:
+            HEALTH_PORT: "8084"
         datasources:
           enabled: true
           defaultDatasourceEnabled: true
           isDefaultDatasource: true
           uid: prometheus
+          env:
+            HEALTH_PORT: "8082"
           alertmanager:
             enabled: true
             uid: alertmanager
@@ -234,19 +238,22 @@ spec:
         readinessProbe:
           exec:
             command:
-              - sh
+              - python
               - -c
-              - test -d /proc/1
+              - import os, urllib.request; urllib.request.urlopen(f"http://127.0.0.1:{os.environ['HEALTH_PORT']}/healthz", timeout=3).read()
           initialDelaySeconds: 5
           periodSeconds: 10
+          timeoutSeconds: 5
         livenessProbe:
           exec:
             command:
-              - sh
+              - python
               - -c
-              - test -d /proc/1
-          initialDelaySeconds: 10
+              - import os, urllib.request; urllib.request.urlopen(f"http://127.0.0.1:{os.environ['HEALTH_PORT']}/healthz", timeout=3).read()
+          initialDelaySeconds: 60
           periodSeconds: 30
+          timeoutSeconds: 5
+          failureThreshold: 4
       readinessProbe:
         httpGet:
           path: /api/health
@@ -727,14 +734,16 @@ spec:
               app.kubernetes.io/name: alertmanager-ntfy-adapter
           template:
             metadata:
+              annotations:
+                checksum/config: '{{ range .Values.extraManifests }}{{ if and (kindIs "map" .) (eq .kind "ConfigMap") (eq .metadata.name "alertmanager-ntfy-adapter") }}{{ toYaml .data | sha256sum }}{{ end }}{{ end }}'
               labels:
                 app.kubernetes.io/name: alertmanager-ntfy-adapter
             spec:
               automountServiceAccountToken: false
               containers:
                 - name: adapter
-                  image: python:3.13-alpine
-                  imagePullPolicy: Always
+                  image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+                  imagePullPolicy: IfNotPresent
                   command:
                     - python
                     - /app/adapter.py
