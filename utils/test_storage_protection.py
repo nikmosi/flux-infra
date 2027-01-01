@@ -295,8 +295,20 @@ class MinecraftBackupCoordinationTests(unittest.TestCase):
             rendered,
             "backup pruning must use scoped list_mc_backups()",
         )
-        self.assertRegex(rendered, r"mapfile -t BACKUPS < <\(list_mc_backups\)")
-        self.assertRegex(rendered, r'mapfile -t FAILED_BACKUPS < <\(list_mc_backups "Error"\)')
+        self.assertNotIn(
+            "< <(list_mc_backups",
+            rendered,
+            "must not swallow kubectl failures inside process substitution",
+        )
+        self.assertIn('BACKUPS_RAW=$(list_mc_backups "Completed")', rendered)
+        self.assertIn('FAILED_BACKUPS_RAW=$(list_mc_backups "Error")', rendered)
+        err_cleanup_pos = rendered.index('FAILED_BACKUPS_RAW=$(list_mc_backups "Error")')
+        prune_pos = rendered.index('BACKUPS_RAW=$(list_mc_backups "Completed")')
+        self.assertLess(
+            err_cleanup_pos,
+            prune_pos,
+            "Error CR cleanup must run before completed-backup retention pruning",
+        )
 
         fn_start = rendered.index("list_mc_backups()")
         fn_end = rendered.index("\n}\n", fn_start) + 3
@@ -307,12 +319,14 @@ class MinecraftBackupCoordinationTests(unittest.TestCase):
                 "backup-mc-new|minecraft-backup||mc-snap-20270102-040000|Completed",
                 "backup-mc-labeled|minecraft-backup||custom-snap-1|Completed",
                 "backup-mc-legacy|||mc-snap-20261231-210003|Completed",
+                "backup-foreign-on-mc-snap|other-app||mc-snap-20261229-040000|Completed",
                 "backup-recurring-daily||daily-backup|daily-backup-abc|Completed",
                 "backup-recurring-on-mc-snap||daily-backup|mc-snap-20261230-210003|Completed",
                 "backup-recurring-spoofed|minecraft-backup|daily-backup|mc-snap-20261229-210003|Completed",
                 "backup-manual-other|||pre-upgrade-snap|Completed",
                 "backup-mc-err|minecraft-backup||mc-snap-20270101-040000|Error",
                 "backup-mc-legacy-err|||mc-snap-20261228-210003|Error",
+                "backup-foreign-err|other-app||mc-snap-20261227-040000|Error",
                 "backup-recurring-err||daily-backup|daily-backup-err|Error",
                 "backup-manual-err|||pre-upgrade-err|Error",
             ]
@@ -366,6 +380,95 @@ class MinecraftBackupCoordinationTests(unittest.TestCase):
                 err_proc.stdout.splitlines(),
                 ["backup-mc-err", "backup-mc-legacy-err"],
             )
+
+            # Verify kubectl failure propagates non-zero exit (not swallowed by < <(...)).
+            failing_kubectl = tmp / "kubectl"
+            failing_kubectl.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+            failing_kubectl.chmod(0o755)
+            step_lines = rendered[err_cleanup_pos:]
+            prune_fail_proc = subprocess.run(
+                [
+                    "bash",
+                    "-euo",
+                    "pipefail",
+                    "-c",
+                    f"{fn_def}\n"
+                    "LONGHORN_NS=longhorn-system VOL=pvc-test RETAIN_BACKUPS=42 "
+                    "MAX_PRUNE_PER_RUN=5 PRUNE_DELETE_TIMEOUT=120\n"
+                    f"{step_lines}\n",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                prune_fail_proc.returncode,
+                0,
+                "kubectl failure during backup listing must fail instead of being swallowed",
+            )
+
+    def test_curl_failure_is_guarded_and_retried_under_pipefail(self) -> None:
+        rendered = _render_mc_backup_script(_mc_backup_cronjob())
+        loop_start = rendered.index('BACKUP_SUCCESS=false\n')
+        loop_end = rendered.index('echo "==> 8.', loop_start)
+        retry_block = rendered[loop_start:loop_end]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            counter = tmp / "curl_count"
+            curl_stub = tmp / "curl"
+            curl_stub.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                f'n=$(( $(cat "{counter}" 2>/dev/null || echo 0) + 1 ))\n'
+                f'echo "$n" > "{counter}"\n'
+                "if [ \"$n\" -eq 1 ]; then\n"
+                "  echo 'simulated 500' >&2\n"
+                "  exit 22\n"
+                "fi\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            curl_stub.chmod(0o755)
+
+            kubectl_stub = tmp / "kubectl"
+            kubectl_stub.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                'case "$*" in\n'
+                '  *"jsonpath={range .items"*"deletionTimestamp"*) echo "backup-mc-retry " ;;\n'
+                '  *"jsonpath={range .items"*) echo "" ;;\n'
+                '  *"jsonpath={.status.state}"*) echo "Completed" ;;\n'
+                '  *"jsonpath={.status.progress}"*) echo "100" ;;\n'
+                "  *) exit 0 ;;\n"
+                "esac\n",
+                encoding="utf-8",
+            )
+            kubectl_stub.chmod(0o755)
+
+            sleep_stub = tmp / "sleep"
+            sleep_stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            sleep_stub.chmod(0o755)
+
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}"}
+            preamble = (
+                "set -euo pipefail\n"
+                "LONGHORN_NS=longhorn-system VOL=pvc-test SNAP_NAME=mc-snap-test\n"
+                "MAX_ATTEMPTS=3 CURL_CONNECT_TIMEOUT=1 CURL_MAX_TIME=2\n"
+                "CREATE_POLL_ATTEMPTS=2 CREATE_POLL_SLEEP=0 MISSING_CR_RETRY_SLEEP=0\n"
+                "POLL_SLEEP=0 MAX_STALL_TICKS=2 MAX_POLL_TICKS=3\n"
+                "CLEANUP_TIMEOUT=1 RETRY_BACKOFF=0\n"
+            )
+            proc = subprocess.run(
+                ["bash", "-c", preamble + retry_block],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(counter.read_text(encoding="utf-8").strip(), "2")
 
     def test_retry_and_cleanup_budget_fits_inside_active_deadline(self) -> None:
         mc_cj = _mc_backup_cronjob()
