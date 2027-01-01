@@ -28,10 +28,12 @@ from typing import Any, Protocol
 import yaml
 from loguru import logger
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.syntax import Syntax
 from rich.table import Table
+from rich.text import Text
 
 LONGHORN_SC = "longhorn-low"
 MIGRATOR_POD = "data-migrator"
@@ -65,12 +67,12 @@ _LEVEL_STYLES: dict[str, str] = {
 
 
 def _rich_sink(message: Any) -> None:
-    """Loguru sink, рендерящий сообщения через rich Console с поддержкой markup."""
+    """Loguru sink, рендерящий сообщения через rich Console с экранированием markup."""
     record = message.record
     level_name = record["level"].name
     style = _LEVEL_STYLES.get(level_name, "white")
     time_str = record["time"].strftime("%Y-%m-%d %H:%M:%S")
-    msg = record["message"]
+    msg = escape(record["message"])
     console.print(
         f"[dim]{time_str}[/dim] [{style}]{level_name:<8}[/] {msg}",
         markup=True,
@@ -87,7 +89,7 @@ def setup_logging(dry_run: bool) -> None:
 
 def log_cmd(args: list[str]) -> None:
     cmd = " ".join(args)
-    logger.debug(f"$ [bold]{cmd}[/bold]")
+    logger.debug(f"$ {cmd}")
 
 
 def validate_size(size: str) -> bool:
@@ -180,7 +182,7 @@ def print_warning_panel(msg: str, *, title: str = "Внимание") -> None:
 
 
 def print_error_panel(msg: str, *, title: str = "Ошибка") -> None:
-    console.print(Panel(msg, title=title, border_style="bold red"))
+    console.print(Panel(Text(msg), title=title, border_style="bold red"))
 
 
 # --------------------------------------------------------------------------- #
@@ -582,7 +584,7 @@ def migrate_pvc(
     elif runner.dry_run:
         pvc_data = _DRY_RUN_PVC_DATA
     else:
-        logger.info(f"Чтение спецификации PVC [bold]{pvc_name}[/bold]...")
+        logger.info(f"Чтение спецификации PVC {pvc_name}...")
         pvc_data = get_pvc_spec(runner, pvc_name)
     source_size = pvc_data["spec"]["resources"]["requests"]["storage"]
     access_modes = pvc_data["spec"].get("accessModes", ["ReadWriteOnce"])
@@ -590,11 +592,14 @@ def migrate_pvc(
 
     # Запрос целевого размера (аргумент или интерактивно)
     if target_size is None:
-        target_size = Prompt.ask(
-            "[bold]Размер целевого PVC[/bold]",
-            default=source_size,
-            console=console,
-        ).strip()
+        if _AUTO_CONFIRM:
+            target_size = source_size
+        else:
+            target_size = Prompt.ask(
+                "[bold]Размер целевого PVC[/bold]",
+                default=source_size,
+                console=console,
+            ).strip()
     assert target_size is not None
     if not validate_size(target_size):
         print_error_panel(
@@ -607,11 +612,11 @@ def migrate_pvc(
     size_changed = source_size != target_size
 
     logger.info(
-        f"storage: [bold]{source_size}[/bold]"
-        + (f" -> [bold yellow]{target_size}[/bold yellow]" if size_changed else "")
-        + f", accessModes: [bold]{access_modes}[/bold], "
-        f"SC: [bold yellow]{current_sc}[/bold yellow]"
-        + (f" -> [bold green]{target_sc}[/bold green]" if current_sc != target_sc else "")
+        f"storage: {source_size}"
+        + (f" -> {target_size}" if size_changed else "")
+        + f", accessModes: {access_modes}, "
+        f"SC: {current_sc}"
+        + (f" -> {target_sc}" if current_sc != target_sc else "")
     )
 
     if current_sc == target_sc and not confirm_fn(
@@ -694,7 +699,7 @@ def migrate_pvc(
             f"У временного PVC {temp_pvc} отсутствует spec.volumeName. "
             "Миграция прервана до удаления PVC."
         )
-    logger.info(f"PV: [bold cyan]{pv_name}[/bold cyan]")
+    logger.info(f"PV: {pv_name}")
     runner.kubectl(
         [
             "patch",
@@ -908,12 +913,11 @@ def main() -> int:
     args = parser.parse_args()
 
     setup_logging(args.dry_run)
-    if args.yes:
-        global _AUTO_CONFIRM
-        _AUTO_CONFIRM = True
+    global _AUTO_CONFIRM
+    _AUTO_CONFIRM = args.yes
     runner = Runner(dry_run=args.dry_run, namespace=args.namespace)
 
-    logger.info(f"Namespace: [bold]{args.namespace}[/bold]")
+    logger.info(f"Namespace: {args.namespace}")
 
     # Проверка доступности kubectl
     if not args.dry_run:
@@ -949,7 +953,7 @@ def main() -> int:
         idx = menu(f"Выберите {wtype}", workloads)
         workload = workloads[idx]
 
-    logger.info(f"Workload: [bold]{wtype}/{workload}[/bold]")
+    logger.info(f"Workload: {wtype}/{workload}")
 
     # Выбор PVC
     if args.pvc:
@@ -967,12 +971,12 @@ def main() -> int:
             return 1
         if len(pvcs) == 1:
             pvc_name = pvcs[0]
-            logger.info(f"Найден один PVC: [bold]{pvc_name}[/bold]")
+            logger.info(f"Найден один PVC: {pvc_name}")
         else:
             idx = menu("Выберите PVC для миграции", pvcs)
             pvc_name = pvcs[idx]
 
-    logger.info(f"PVC для миграции: [bold]{pvc_name}[/bold]")
+    logger.info(f"PVC для миграции: {pvc_name}")
 
     # Чтение размера исходного PVC для сводки
     pvc_data = _DRY_RUN_PVC_DATA if args.dry_run else get_pvc_spec(runner, pvc_name)
@@ -989,6 +993,9 @@ def main() -> int:
                 "Допустимые суффиксы: Ki, Mi, Gi, Ti, Pi, Ei."
             )
             return 1
+    elif args.yes:
+        target_size = source_size
+        logger.info(f"Размер целевого PVC: {target_size} (--yes -> исходный размер)")
     else:
         target_size = Prompt.ask(
             "[bold]Размер целевого PVC[/bold]",

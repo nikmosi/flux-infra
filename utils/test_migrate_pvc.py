@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
@@ -13,6 +14,7 @@ from typing import Any
 from unittest.mock import patch
 
 import yaml
+from rich.console import Console
 
 import migrate_pvc as mp
 
@@ -75,6 +77,10 @@ class InMemoryClusterAdapter:
         if self.dry_run:
             return subprocess.CompletedProcess(["kubectl", *args], 0, "", "")
         cmd = args[0]
+        if cmd == "cluster-info":
+            return subprocess.CompletedProcess(
+                ["kubectl", *args], 0, "Kubernetes control plane is running\n", ""
+            )
         if cmd == "scale":
             wtype, name = args[1], args[2]
             replicas = int(next(a.split("=", 1)[1] for a in args if a.startswith("--replicas=")))
@@ -821,6 +827,137 @@ class MigratePvcTests(unittest.TestCase):
         )
         self.assertEqual(
             cluster.applied_manifests["demo-data"]["spec"]["volumeName"], "dry-run-pv"
+        )
+
+    def test_main_yes_defaults_target_size_to_source_size_without_prompting(self) -> None:
+        cluster = InMemoryClusterAdapter("apps")
+        cluster.deployments["demo"] = {
+            "spec": {"selector": {"matchLabels": {"app": "demo"}}},
+            "status": {"readyReplicas": 1},
+        }
+        cluster.add_pvc("demo-data", size="15Gi", sc="local-path")
+
+        argv = [
+            "migrate_pvc.py",
+            "--namespace",
+            "apps",
+            "--workload-type",
+            "deployment",
+            "--workload",
+            "demo",
+            "--pvc",
+            "demo-data",
+            "--yes",
+        ]
+        with (
+            patch.object(mp, "_AUTO_CONFIRM", False),
+            patch.object(mp.sys, "argv", argv),
+            patch.object(mp, "Runner", return_value=cluster),
+            patch.object(mp.time, "sleep", lambda _: None),
+            patch.object(
+                mp.Prompt,
+                "ask",
+                side_effect=AssertionError("Prompt.ask must not be called in --yes mode"),
+            ),
+            patch.object(
+                mp.Confirm,
+                "ask",
+                side_effect=AssertionError("Confirm.ask must not be called in --yes mode"),
+            ),
+        ):
+            rc = mp.main()
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            cluster.applied_manifests["demo-data-longhorn"]["spec"]["resources"]["requests"][
+                "storage"
+            ],
+            "15Gi",
+        )
+        self.assertEqual(
+            cluster.applied_manifests["demo-data"]["spec"]["resources"]["requests"]["storage"],
+            "15Gi",
+        )
+
+    def test_migrate_pvc_auto_confirm_defaults_target_size_without_prompting(self) -> None:
+        cluster = InMemoryClusterAdapter("apps")
+        cluster.deployments["demo"] = {"status": {"readyReplicas": 1}}
+        cluster.add_pvc("demo-data", size="15Gi", sc="local-path")
+
+        with (
+            patch.object(mp, "_AUTO_CONFIRM", True),
+            patch.object(
+                mp.Prompt,
+                "ask",
+                side_effect=AssertionError("Prompt.ask must not be called when _AUTO_CONFIRM=True"),
+            ),
+        ):
+            mp.migrate_pvc(
+                cluster,
+                "demo-data",
+                "deployment",
+                "demo",
+                target_size=None,
+                target_sc="longhorn-low",
+                sleep_fn=lambda _: None,
+            )
+
+        self.assertEqual(
+            cluster.applied_manifests["demo-data"]["spec"]["resources"]["requests"]["storage"],
+            "15Gi",
+        )
+
+    def test_rich_sink_and_log_cmd_handle_bracketed_strings_without_markup_error(self) -> None:
+        buf = io.StringIO()
+        test_console = Console(file=buf, force_terminal=False, width=200)
+        mp.logger.remove()
+        sink_id = mp.logger.add(mp._rich_sink, level="DEBUG", colorize=False, catch=False)
+        try:
+            with patch.object(mp, "console", test_console):
+                mp.log_cmd(
+                    [
+                        "kubectl",
+                        "patch",
+                        "pv",
+                        "pv-1",
+                        "--type=json",
+                        '-p=[{"op":"add","path":"/spec/claimRef"}]',
+                    ]
+                )
+                mp.log_cmd(["kubectl", "annotate", "pvc/data", "note=[/foo]"])
+                mp.logger.info("kubectl output with [/bar] and [baz]")
+        finally:
+            mp.logger.remove(sink_id)
+
+        output = buf.getvalue()
+        self.assertIn('[{"op":"add","path":"/spec/claimRef"}]', output)
+        self.assertIn("note=[/foo]", output)
+        self.assertIn("kubectl output with [/bar] and [baz]", output)
+
+    def test_apply_manifest_logs_bracketed_kubectl_stdout_without_markup_error(self) -> None:
+        buf = io.StringIO()
+        test_console = Console(file=buf, force_terminal=False, width=200)
+        adapter = mp.SubprocessKubectlAdapter(dry_run=False, namespace="apps")
+        fake_cp = subprocess.CompletedProcess(
+            ["kubectl", "apply", "-f", "-"],
+            0,
+            "persistentvolumeclaim/demo configured [/spec/claimRef]\n",
+            "",
+        )
+        mp.logger.remove()
+        sink_id = mp.logger.add(mp._rich_sink, level="DEBUG", colorize=False, catch=False)
+        try:
+            with (
+                patch.object(mp, "console", test_console),
+                patch.object(mp.subprocess, "run", return_value=fake_cp),
+            ):
+                adapter.apply_manifest("apiVersion: v1\nkind: PersistentVolumeClaim\n")
+        finally:
+            mp.logger.remove(sink_id)
+
+        self.assertIn(
+            "persistentvolumeclaim/demo configured [/spec/claimRef]",
+            buf.getvalue(),
         )
 
 
