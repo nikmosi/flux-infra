@@ -144,6 +144,63 @@ class ManifestHygieneTests(unittest.TestCase):
         template = image_auto["spec"]["git"]["commit"]["messageTemplate"]
         self.assertEqual(template, "chore(ci): update image tags [bot]")
 
+    def test_forgesync_uses_zot_image_and_target_scoped_env(self) -> None:
+        hr = _load_doc(
+            CLUSTER_ROOT / "releases" / "apps" / "forgesync.yaml",
+            "HelmRelease",
+            "forgesync",
+        )
+        values: dict[str, Any] = hr["spec"]["values"]
+        self.assertEqual(values["image"].get("repository"), "zot.xinfra.ru/forgesync")
+        self.assertNotIn("env", values)
+        for target_name in ("github", "codeberg"):
+            target_env = values["targets"][target_name]["env"]
+            self.assertIn({"name": "TZ", "value": "Asia/Novosibirsk"}, target_env)
+
+    def test_forgejo_injects_db_password_via_subchart_config_and_drops_dead_extra_env(
+        self,
+    ) -> None:
+        hr = _load_doc(
+            CLUSTER_ROOT / "releases" / "apps" / "forgejo.yaml",
+            "HelmRelease",
+            "forgejo",
+        )
+        values: dict[str, Any] = hr["spec"]["values"]
+        self.assertNotIn("extraEnv", values)
+        additional_envs = values["forgejo"]["gitea"].get("additionalConfigFromEnvs", [])
+        self.assertIn(
+            {
+                "name": "FORGEJO__database__PASSWD",
+                "valueFrom": {
+                    "secretKeyRef": {
+                        "name": "forgejo-db-user",
+                        "key": "password",
+                    }
+                },
+            },
+            additional_envs,
+        )
+
+    def test_lldap_and_locust_drop_dead_top_level_extra_env(self) -> None:
+        lldap_hr = _load_doc(
+            CLUSTER_ROOT / "releases" / "apps" / "lldap.yaml",
+            "HelmRelease",
+            "lldap",
+        )
+        self.assertNotIn("extraEnv", lldap_hr["spec"]["values"])
+
+        locust_hr = _load_doc(
+            CLUSTER_ROOT / "releases" / "apps" / "locust.yaml",
+            "HelmRelease",
+            "locust",
+        )
+        locust_values: dict[str, Any] = locust_hr["spec"]["values"]
+        self.assertNotIn("extraEnv", locust_values)
+        self.assertEqual(
+            locust_values.get("locust", {}).get("loadtest", {}).get("environment", {}).get("TZ"),
+            "Asia/Novosibirsk",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

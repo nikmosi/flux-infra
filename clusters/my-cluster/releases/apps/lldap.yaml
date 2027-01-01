@@ -29,9 +29,6 @@ spec:
           memory: 1024Mi
     image:
       pullPolicy: Always
-    extraEnv:
-      - name: TZ
-        value: Asia/Novosibirsk
     ingress:
       annotations:
         traefik.ingress.kubernetes.io/router.tls.options: networking-mtls-strict@kubernetescrd

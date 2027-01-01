@@ -18,6 +18,7 @@ spec:
     imagePullSecrets:
       - name: zot-reader
     image:
+      repository: zot.xinfra.ru/forgesync
       pullPolicy: Always
     source: "https://git.xinfra.ru/api/v1"
     defaults:
@@ -36,15 +37,14 @@ spec:
       capabilities:
         drop:
           - ALL
-    env:
-      - name: TZ
-        value: Asia/Novosibirsk
     targets:
       github:
         enabled: true
         onCommit: true
         target: "github"
         env:
+          - name: TZ
+            value: Asia/Novosibirsk
           - name: SOURCE_TOKEN
             valueFrom:
               secretKeyRef:
@@ -64,6 +64,8 @@ spec:
         enabled: true
         target: "codeberg"
         env:
+          - name: TZ
+            value: Asia/Novosibirsk
           - name: SOURCE_TOKEN
             valueFrom:
               secretKeyRef:
