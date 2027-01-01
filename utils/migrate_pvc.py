@@ -39,7 +39,13 @@ MIGRATOR_IMAGE = "alpine:latest"
 MIGRATOR_TIMEOUT_S = 1800  # 30 минут максимум на один PVC
 
 # Валидация размера PVC: <число><суффикс>, суффиксы k8s (Ki/Mi/Gi/Ti/Pi/Ei)
-_SIZE_RE = re.compile(r"^\d+(Ki|Mi|Gi|Ti|Pi|Ei)$")
+_SIZE_RE = re.compile(r"^\d+(Ki|Mi|Gi|Ti|Pi|Ei)\Z")
+_DRY_RUN_PVC_DATA: dict[str, Any] = {
+    "spec": {
+        "resources": {"requests": {"storage": "1Gi"}},
+        "accessModes": ["ReadWriteOnce"],
+    }
+}
 
 console = Console()
 
@@ -86,12 +92,12 @@ def log_cmd(args: list[str]) -> None:
 
 def validate_size(size: str) -> bool:
     """Проверяет, что строка является положительным размером k8s (например, 15Gi)."""
-    return bool(_SIZE_RE.match(size)) and int(size[:-2]) > 0
+    return bool(_SIZE_RE.fullmatch(size)) and int(size[:-2]) > 0
 
 
 def parse_size_gib(size: str) -> float | None:
     """Парсит размер в Gi для сравнения. Возвращает None, если не удалось."""
-    m = _SIZE_RE.match(size)
+    m = _SIZE_RE.fullmatch(size)
     if not m:
         return None
     value = int(m.group(0)[:-2])
@@ -391,9 +397,10 @@ echo DONE
 
 
 def _extract_security_context(
-    workload_data: dict[str, Any], pvc_name: str
+    workload_data: dict[str, Any], pvc_name: str, *, workload: str | None = None
 ) -> tuple[int, int, int]:
-    pod_spec = workload_data.get("spec", {}).get("template", {}).get("spec") or {}
+    spec = workload_data.get("spec") or {}
+    pod_spec = (spec.get("template") or {}).get("spec") or {}
     pod_sc = pod_spec.get("securityContext") or {}
 
     volume_names = {
@@ -401,16 +408,32 @@ def _extract_security_context(
         for vol in (pod_spec.get("volumes") or [])
         if (vol.get("persistentVolumeClaim") or {}).get("claimName") == pvc_name
     }
-    container_sc: dict[str, Any] = {}
+    for tpl in spec.get("volumeClaimTemplates") or []:
+        tpl_name = (tpl.get("metadata") or {}).get("name")
+        if not tpl_name:
+            continue
+        if workload is not None:
+            if re.fullmatch(rf"{re.escape(tpl_name)}-{re.escape(workload)}-\d+", pvc_name):
+                volume_names.add(tpl_name)
+        elif re.fullmatch(rf"{re.escape(tpl_name)}-.+-\d+", pvc_name):
+            volume_names.add(tpl_name)
+
+    raw_uid: Any = None
+    raw_gid: Any = None
     if volume_names:
         for container in pod_spec.get("containers") or []:
             mounts = container.get("volumeMounts") or []
             if any(m.get("name") in volume_names for m in mounts):
-                container_sc = container.get("securityContext") or {}
-                break
+                c_sc = container.get("securityContext") or {}
+                if raw_uid is None and c_sc.get("runAsUser") is not None:
+                    raw_uid = c_sc["runAsUser"]
+                if raw_gid is None and c_sc.get("runAsGroup") is not None:
+                    raw_gid = c_sc["runAsGroup"]
 
-    raw_uid = container_sc.get("runAsUser", pod_sc.get("runAsUser"))
-    raw_gid = container_sc.get("runAsGroup", pod_sc.get("runAsGroup"))
+    if raw_uid is None:
+        raw_uid = pod_sc.get("runAsUser")
+    if raw_gid is None:
+        raw_gid = pod_sc.get("runAsGroup")
     raw_fs_group = pod_sc.get("fsGroup")
 
     run_as_user = int(raw_uid) if raw_uid is not None else 1000
@@ -431,8 +454,19 @@ def build_migrator_pod_manifest(
     *,
     run_as_user: int = 1000,
     run_as_group: int = 1000,
-    fs_group: int = 1000,
+    fs_group: int | None = 1000,
 ) -> str:
+    pod_security_context: dict[str, Any] = {
+        "runAsNonRoot": run_as_user != 0,
+        "runAsUser": run_as_user,
+        "runAsGroup": run_as_group,
+        "seccompProfile": {"type": "RuntimeDefault"},
+    }
+    if fs_group is not None:
+        pod_security_context["fsGroup"] = fs_group
+    capabilities: dict[str, Any] = {"drop": ["ALL"]}
+    if run_as_user == 0:
+        capabilities["add"] = ["CHOWN", "DAC_OVERRIDE", "DAC_READ_SEARCH", "FOWNER"]
     manifest: dict[str, Any] = {
         "apiVersion": "v1",
         "kind": "Pod",
@@ -442,13 +476,7 @@ def build_migrator_pod_manifest(
         },
         "spec": {
             "restartPolicy": "Never",
-            "securityContext": {
-                "runAsNonRoot": run_as_user != 0,
-                "runAsUser": run_as_user,
-                "runAsGroup": run_as_group,
-                "fsGroup": fs_group,
-                "seccompProfile": {"type": "RuntimeDefault"},
-            },
+            "securityContext": pod_security_context,
             "containers": [
                 {
                     "name": "migrator",
@@ -457,7 +485,7 @@ def build_migrator_pod_manifest(
                     "securityContext": {
                         "allowPrivilegeEscalation": False,
                         "readOnlyRootFilesystem": False,
-                        "capabilities": {"drop": ["ALL"]},
+                        "capabilities": capabilities,
                     },
                     "volumeMounts": [
                         {"name": "source", "mountPath": "/source"},
@@ -552,12 +580,7 @@ def migrate_pvc(
     if source_pvc_data is not None:
         pvc_data = source_pvc_data
     elif runner.dry_run:
-        pvc_data = {
-            "spec": {
-                "resources": {"requests": {"storage": "1Gi"}},
-                "accessModes": ["ReadWriteOnce"],
-            }
-        }
+        pvc_data = _DRY_RUN_PVC_DATA
     else:
         logger.info(f"Чтение спецификации PVC [bold]{pvc_name}[/bold]...")
         pvc_data = get_pvc_spec(runner, pvc_name)
@@ -605,10 +628,18 @@ def migrate_pvc(
     if not runner.dry_run:
         workload_data = runner.kubectl_json(["get", wtype, workload, "-n", ns, "-o", "json"])
         wl_selector = _build_label_selector(workload_data, wtype, workload)
-        wl_uid, wl_gid, wl_fs_group = _extract_security_context(workload_data, pvc_name)
+        wl_uid, wl_gid, wl_fs_group = _extract_security_context(
+            workload_data, pvc_name, workload=workload
+        )
     effective_uid = wl_uid if run_as_user is None else run_as_user
-    effective_gid = wl_gid if run_as_group is None else run_as_group
-    effective_fs_group = wl_fs_group if fs_group is None else fs_group
+    if run_as_user is not None:
+        effective_gid = run_as_user if run_as_group is None else run_as_group
+        effective_fs_group: int | None = (
+            fs_group if fs_group is not None else (None if run_as_user == 0 else run_as_user)
+        )
+    else:
+        effective_gid = wl_gid if run_as_group is None else run_as_group
+        effective_fs_group = wl_fs_group if fs_group is None else fs_group
 
     # --- Шаг 1 ---
     step(1, total_steps, f"Остановка {wtype} {workload} (replicas=0)")
@@ -676,26 +707,30 @@ def migrate_pvc(
     )
     runner.kubectl(["delete", "pvc", temp_pvc, "-n", ns], check=True)
 
-    # --- Шаг 7 ---
-    step(7, total_steps, f"Привязка claimRef PV к {ns}/{pvc_name}")
+    # --- Шаг 7-8: привязка claimRef к ns/pvc_name и удаление старого PVC ---
     claim_ref_patch = json.dumps(
-        [{"op": "replace", "path": "/spec/claimRef", "value": {"namespace": ns, "name": pvc_name}}],
+        [{"op": "add", "path": "/spec/claimRef", "value": {"namespace": ns, "name": pvc_name}}],
         separators=(",", ":"),
     )
-    runner.kubectl(
-        [
-            "patch",
-            "pv",
-            pv_name,
-            "--type=json",
-            f"-p={claim_ref_patch}",
-        ],
-        check=True,
-    )
-
-    # --- Шаг 8 ---
-    step(8, total_steps, f"Удаление старого PVC {pvc_name} (local-path)")
-    runner.kubectl(["delete", "pvc", pvc_name, "-n", ns], check=True)
+    old_phase = (pvc_data.get("status") or {}).get("phase")
+    old_pv = (pvc_data.get("spec") or {}).get("volumeName", "")
+    old_bound_elsewhere = old_phase == "Bound" and bool(old_pv) and old_pv != pv_name
+    if runner.dry_run or old_bound_elsewhere:
+        step(7, total_steps, f"Привязка claimRef PV к {ns}/{pvc_name}")
+        runner.kubectl(
+            ["patch", "pv", pv_name, "--type=json", f"-p={claim_ref_patch}"],
+            check=True,
+        )
+        step(8, total_steps, f"Удаление старого PVC {pvc_name} ({current_sc or 'unknown'})")
+        runner.kubectl(["delete", "pvc", pvc_name, "-n", ns], check=True)
+    else:
+        step(7, total_steps, f"Удаление старого PVC {pvc_name} ({current_sc or 'unknown'})")
+        runner.kubectl(["delete", "pvc", pvc_name, "-n", ns], check=True)
+        step(8, total_steps, f"Привязка claimRef PV к {ns}/{pvc_name}")
+        runner.kubectl(
+            ["patch", "pv", pv_name, "--type=json", f"-p={claim_ref_patch}"],
+            check=True,
+        )
 
     # --- Шаг 9 ---
     step(9, total_steps, f"Создание PVC {pvc_name} ({target_sc})")
@@ -817,6 +852,13 @@ def _wait_pods_gone(
 # --------------------------------------------------------------------------- #
 #  Main
 # --------------------------------------------------------------------------- #
+def _non_negative_int(value: str) -> int:
+    parsed = int(value)
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("значение должно быть >= 0")
+    return parsed
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Миграция PVC на longhorn (интерактивный режим)",
@@ -847,17 +889,17 @@ def main() -> int:
     )
     parser.add_argument(
         "--run-as-user",
-        type=int,
+        type=_non_negative_int,
         help="UID для pod-мигратора (иначе берётся из workload или 1000)",
     )
     parser.add_argument(
         "--run-as-group",
-        type=int,
+        type=_non_negative_int,
         help="GID для pod-мигратора (иначе берётся из workload или fsGroup/UID)",
     )
     parser.add_argument(
         "--fs-group",
-        type=int,
+        type=_non_negative_int,
         help="fsGroup для pod-мигратора (иначе берётся из workload или UID)",
     )
     parser.add_argument(
@@ -933,15 +975,7 @@ def main() -> int:
     logger.info(f"PVC для миграции: [bold]{pvc_name}[/bold]")
 
     # Чтение размера исходного PVC для сводки
-    if args.dry_run:
-        pvc_data: dict[str, Any] = {
-            "spec": {
-                "resources": {"requests": {"storage": "1Gi"}},
-                "accessModes": ["ReadWriteOnce"],
-            }
-        }
-    else:
-        pvc_data = get_pvc_spec(runner, pvc_name)
+    pvc_data = _DRY_RUN_PVC_DATA if args.dry_run else get_pvc_spec(runner, pvc_name)
     source_size = pvc_data["spec"]["resources"]["requests"]["storage"]
 
     # Запрос целевого размера

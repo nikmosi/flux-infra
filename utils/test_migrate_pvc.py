@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import yaml
 
@@ -71,6 +72,8 @@ class InMemoryClusterAdapter:
 
     def kubectl(self, args: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
         self.events.append("kubectl:" + " ".join(args))
+        if self.dry_run:
+            return subprocess.CompletedProcess(["kubectl", *args], 0, "", "")
         cmd = args[0]
         if cmd == "scale":
             wtype, name = args[1], args[2]
@@ -119,7 +122,7 @@ class InMemoryClusterAdapter:
                     if op.get("path") == "/spec/claimRef":
                         if op.get("op") == "remove":
                             pv.pop("claimRef", None)
-                        elif op.get("op") == "replace":
+                        elif op.get("op") in ("add", "replace"):
                             pv["claimRef"] = dict(op["value"])
             elif "/spec/claimRef" in joined:
                 pv.pop("claimRef", None)
@@ -150,6 +153,8 @@ class InMemoryClusterAdapter:
 
     def kubectl_jsonpath(self, args: list[str], jsonpath: str) -> str:
         self.events.append(f"kubectl_jsonpath:{' '.join(args)}:{jsonpath}")
+        if self.dry_run:
+            return ""
         if args[:2] == ["get", "pvc"]:
             pvc = self.pvcs[args[2]]
             if jsonpath == "{.status.phase}":
@@ -171,6 +176,8 @@ class InMemoryClusterAdapter:
         self.events.append(f"apply:{kind}:{name}")
         if kind == "PersistentVolumeClaim":
             self.applied_manifests[name] = doc
+            if self.dry_run:
+                return
             spec = doc["spec"]
             if self.force_temp_pv_name is not None and name.endswith("-longhorn"):
                 pv_name = self.force_temp_pv_name
@@ -468,11 +475,17 @@ class MigratePvcTests(unittest.TestCase):
         }
         cluster.add_pvc("demo-data", size="10Gi", sc="local-path")
         cluster.pod_polls = [["demo-stuck-0"]]
+        sleeps: list[float] = []
 
-        with self.assertRaisesRegex(RuntimeError, "не остановились"):
+        # Poll twice before exceeding timeout so the polling loop itself is exercised.
+        with (
+            patch("migrate_pvc.time.time", side_effect=[0.0, 1.0, 2.0, 121.0]),
+            self.assertRaisesRegex(RuntimeError, "не остановились"),
+        ):
             mp._wait_pods_gone(
-                cluster, "apps", "demo", "deployment", timeout=0, sleep_fn=lambda _: None
+                cluster, "apps", "demo", "deployment", timeout=120, sleep_fn=sleeps.append
             )
+        self.assertEqual(len(sleeps), 2)
 
         cluster.get_pods_returncode = 1
         cluster.get_pods_stderr = "api unavailable"
@@ -569,17 +582,79 @@ class MigratePvcTests(unittest.TestCase):
         self.assertEqual(sc["runAsGroup"], 472)
         self.assertEqual(sc["fsGroup"], 472)
 
-        # Explicit overrides win and root UID sets runAsNonRoot=False
+        # Explicit overrides win and root UID sets runAsNonRoot=False + minimal caps
         root_pod = yaml.safe_load(
             mp.build_migrator_pod_manifest(
-                "apps", "src", "dst", run_as_user=0, run_as_group=0, fs_group=0
+                "apps", "src", "dst", run_as_user=0, run_as_group=0, fs_group=None
             )
         )
         root_sc = root_pod["spec"]["securityContext"]
         self.assertFalse(root_sc["runAsNonRoot"])
         self.assertEqual(root_sc["runAsUser"], 0)
         self.assertEqual(root_sc["runAsGroup"], 0)
-        self.assertEqual(root_sc["fsGroup"], 0)
+        self.assertNotIn("fsGroup", root_sc)
+        self.assertEqual(
+            root_pod["spec"]["containers"][0]["securityContext"]["capabilities"],
+            {"drop": ["ALL"], "add": ["CHOWN", "DAC_OVERRIDE", "DAC_READ_SEARCH", "FOWNER"]},
+        )
+
+        # StatefulSet volumeClaimTemplates + sidecar without securityContext before main container
+        sts_cluster = InMemoryClusterAdapter("apps")
+        sts_cluster.statefulsets["pg"] = {
+            "spec": {
+                "selector": {"matchLabels": {"app": "pg"}},
+                "volumeClaimTemplates": [{"metadata": {"name": "data"}}],
+                "template": {
+                    "spec": {
+                        "containers": [
+                            {
+                                "name": "sidecar",
+                                "volumeMounts": [{"name": "data", "mountPath": "/ro"}],
+                            },
+                            {
+                                "name": "postgres",
+                                "securityContext": {"runAsUser": 999, "runAsGroup": 998},
+                                "volumeMounts": [{"name": "data", "mountPath": "/var/lib/pg"}],
+                            },
+                        ]
+                    }
+                },
+            },
+            "status": {"readyReplicas": 1},
+        }
+        sts_cluster.add_pvc("data-pg-0", size="10Gi", sc="local-path")
+        mp.migrate_pvc(
+            sts_cluster,
+            "data-pg-0",
+            "statefulset",
+            "pg",
+            target_size="10Gi",
+            target_sc="longhorn-low",
+            sleep_fn=lambda _: None,
+        )
+        sts_sc = sts_cluster.applied_manifests[mp.MIGRATOR_POD]["spec"]["securityContext"]
+        self.assertEqual(sts_sc["runAsUser"], 999)
+        self.assertEqual(sts_sc["runAsGroup"], 998)
+        self.assertEqual(sts_sc["fsGroup"], 998)
+
+        # Overriding run_as_user=0 omits fsGroup and cascades GID to 0
+        sts_cluster2 = InMemoryClusterAdapter("apps")
+        sts_cluster2.statefulsets["pg"] = sts_cluster.statefulsets["pg"]
+        sts_cluster2.add_pvc("data-pg-0", size="10Gi", sc="local-path")
+        mp.migrate_pvc(
+            sts_cluster2,
+            "data-pg-0",
+            "statefulset",
+            "pg",
+            target_size="10Gi",
+            target_sc="longhorn-low",
+            run_as_user=0,
+            sleep_fn=lambda _: None,
+        )
+        sts_sc2 = sts_cluster2.applied_manifests[mp.MIGRATOR_POD]["spec"]["securityContext"]
+        self.assertEqual(sts_sc2["runAsUser"], 0)
+        self.assertEqual(sts_sc2["runAsGroup"], 0)
+        self.assertNotIn("fsGroup", sts_sc2)
 
         # Explicit container-level securityContext fallback for the container mounting the PVC
         cluster2 = InMemoryClusterAdapter("apps")
@@ -638,7 +713,7 @@ class MigratePvcTests(unittest.TestCase):
         )
 
     def test_validate_size_rejects_zero_sizes(self) -> None:
-        for bad in ("0Gi", "0Mi", "0Ki", "0Ti", "00Gi"):
+        for bad in ("0Gi", "0Mi", "0Ki", "0Ti", "00Gi", "10Gi\n"):
             with self.subTest(size=bad):
                 self.assertFalse(mp.validate_size(bad))
         cluster = InMemoryClusterAdapter("apps")
@@ -681,6 +756,72 @@ class MigratePvcTests(unittest.TestCase):
         ]
         # Only the final verification read; initial source PVC spec was passed in.
         self.assertEqual(len(pvc_json_reads), 1)
+
+    def test_build_label_selector_supports_match_expressions(self) -> None:
+        wl = {
+            "spec": {
+                "selector": {
+                    "matchLabels": {"app": "demo"},
+                    "matchExpressions": [
+                        {"key": "env", "operator": "In", "values": ["prod", "staging"]},
+                        {"key": "tier", "operator": "NotIn", "values": ["canary"]},
+                        {"key": "managed", "operator": "Exists"},
+                        {"key": "legacy", "operator": "DoesNotExist"},
+                    ],
+                }
+            }
+        }
+        self.assertEqual(
+            mp._build_label_selector(wl, "deployment", "demo"),
+            "app=demo,env in (prod,staging),tier notin (canary),managed,!legacy",
+        )
+        bad_wl = {
+            "spec": {"selector": {"matchExpressions": [{"key": "x", "operator": "Unknown"}]}}
+        }
+        with self.assertRaisesRegex(RuntimeError, "Unknown"):
+            mp._build_label_selector(bad_wl, "deployment", "demo")
+
+    def test_pending_old_pvc_deleted_before_claim_ref_patch(self) -> None:
+        cluster = InMemoryClusterAdapter("apps")
+        cluster.deployments["demo"] = {"status": {"readyReplicas": 1}}
+        cluster.pvcs["demo-data"] = {
+            "metadata": {"name": "demo-data", "namespace": "apps"},
+            "spec": {
+                "resources": {"requests": {"storage": "10Gi"}},
+                "accessModes": ["ReadWriteOnce"],
+                "storageClassName": "local-path",
+            },
+            "status": {"phase": "Pending"},
+        }
+        mp.migrate_pvc(
+            cluster,
+            "demo-data",
+            "deployment",
+            "demo",
+            target_size="10Gi",
+            target_sc="longhorn-low",
+            sleep_fn=lambda _: None,
+        )
+        idx_del_old = cluster.events.index("kubectl:delete pvc demo-data -n apps")
+        idx_claim_patch = next(
+            i for i, e in enumerate(cluster.events) if "/spec/claimRef" in e
+        )
+        self.assertLess(idx_del_old, idx_claim_patch)
+
+    def test_dry_run_migration_completes_with_placeholder_pv(self) -> None:
+        cluster = InMemoryClusterAdapter("apps", dry_run=True)
+        mp.migrate_pvc(
+            cluster,
+            "demo-data",
+            "deployment",
+            "demo",
+            target_size="10Gi",
+            target_sc="longhorn-low",
+            sleep_fn=lambda _: None,
+        )
+        self.assertEqual(
+            cluster.applied_manifests["demo-data"]["spec"]["volumeName"], "dry-run-pv"
+        )
 
 
 if __name__ == "__main__":
