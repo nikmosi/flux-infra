@@ -148,7 +148,7 @@ spec:
                   rcon_exec() {
                     printf '%s\n' "$${RCON_PASSWORD}" | \
                       kubectl exec -i -n "$${NAMESPACE}" "$${POD}" -c minecraft -- \
-                      sh -c 'IFS= read -r pw && RCON_PASSWORD="$${pw}" exec rcon-cli "$@"' -- "$@"
+                      sh -c 'IFS= read -r pw && RCON_PASSWORD="$${pw}" exec rcon-cli "$$@"' -- "$$@"
                   }
 
                   echo "==> 1. Checking if Minecraft server pod is Running..."
