@@ -18,6 +18,8 @@ spec:
     lldap:
       image:
         pullPolicy: Always
+      persistence:
+        storageClass: longhorn-low
       resources:
         requests:
           cpu: 100m

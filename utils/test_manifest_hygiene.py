@@ -22,6 +22,14 @@ def _load_doc(path: Path, kind: str, name: str) -> dict[str, Any]:
     raise AssertionError(f"Resource {kind}/{name} not found in {path}")
 
 
+def _resource_names(path: Path, kind: str) -> set[str]:
+    return {
+        str(doc["metadata"]["name"])
+        for doc in yaml.safe_load_all(path.read_text(encoding="utf-8"))
+        if isinstance(doc, dict) and doc.get("kind") == kind
+    }
+
+
 def _collect_helm_repo_refs(root: Path) -> set[str]:
     refs: set[str] = set()
 
@@ -69,24 +77,35 @@ class ManifestHygieneTests(unittest.TestCase):
         )
 
     def test_all_helm_repositories_are_referenced(self) -> None:
-        repos_file = CLUSTER_ROOT / "sources" / "helm-repositories.yaml"
-        declared = {
-            str(doc["metadata"]["name"])
-            for doc in yaml.safe_load_all(repos_file.read_text(encoding="utf-8"))
-            if isinstance(doc, dict) and doc.get("kind") == "HelmRepository"
-        }
+        # Checks the Public GitOps Contour only (Private Operational Overlay is out of repo).
+        declared = _resource_names(
+            CLUSTER_ROOT / "sources" / "helm-repositories.yaml",
+            "HelmRepository",
+        )
         referenced = _collect_helm_repo_refs(CLUSTER_ROOT)
         unused = sorted(declared - referenced)
         self.assertEqual(unused, [], f"unused HelmRepository entries remain: {unused}")
 
-    def test_orphaned_lldap_data_pvc_removed(self) -> None:
-        pvcs_file = CLUSTER_ROOT / "releases" / "apps" / "pvcs.yaml"
-        pvc_names = [
-            str(doc["metadata"]["name"])
-            for doc in yaml.safe_load_all(pvcs_file.read_text(encoding="utf-8"))
-            if isinstance(doc, dict) and doc.get("kind") == "PersistentVolumeClaim"
-        ]
-        self.assertNotIn("lldap-data", pvc_names)
+    def test_lldap_data_pvc_retained_and_wired_to_longhorn_low(self) -> None:
+        pvc = _load_doc(
+            CLUSTER_ROOT / "releases" / "apps" / "pvcs.yaml",
+            "PersistentVolumeClaim",
+            "lldap-data",
+        )
+        self.assertEqual(pvc["spec"].get("storageClassName"), "longhorn-low")
+
+        lldap_hr = _load_doc(
+            CLUSTER_ROOT / "releases" / "apps" / "lldap.yaml",
+            "HelmRelease",
+            "lldap",
+        )
+        storage_class = (
+            lldap_hr["spec"]["values"]
+            .get("lldap", {})
+            .get("persistence", {})
+            .get("storageClass")
+        )
+        self.assertEqual(storage_class, "longhorn-low")
 
     def test_zot_manifest_excludes_helm_docs_table(self) -> None:
         zot_text = (CLUSTER_ROOT / "releases" / "apps" / "zot.yaml").read_text(encoding="utf-8")
@@ -94,7 +113,7 @@ class ManifestHygieneTests(unittest.TestCase):
         self.assertNotIn("## Values", zot_text)
         self.assertNotIn("| Key | Type | Default | Description |", zot_text)
 
-    def test_redundant_fields_and_commit_template_typo_cleaned(self) -> None:
+    def test_redundant_flux_fields_removed(self) -> None:
         forgesync = _load_doc(
             CLUSTER_ROOT / "releases" / "apps" / "forgesync.yaml",
             "HelmRelease",
@@ -116,6 +135,7 @@ class ManifestHygieneTests(unittest.TestCase):
         )
         self.assertNotIn("postBuild", releases_ks["spec"])
 
+    def test_image_update_commit_template_typo_fixed(self) -> None:
         image_auto = _load_doc(
             CLUSTER_ROOT / "sources" / "image-update-automation.yaml",
             "ImageUpdateAutomation",
