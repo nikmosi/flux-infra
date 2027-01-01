@@ -7,13 +7,15 @@ GitOps-репозиторий для Kubernetes-кластера `my-cluster` н
 
 ```
 clusters/my-cluster/
-├── flux-system/                        # Bootstrap Flux (не редактировать)
-├── infrastructure/                     # Статические ресурсы кластера (namespaces, middlewares, storageclasses, traefik, flux-operator)
-│   ├── namespaces/                     # Определение namespaces и middlewares
+├── flux-system/                        # FluxInstance (применяется вручную при cold-bootstrap, далее реконсилируется через корневой kustomization.yaml)
+├── infrastructure/                     # Статические ресурсы кластера (cilium, namespaces, storageclasses, traefik, flux-operator)
+│   ├── namespaces/                     # Определение namespaces
 │   ├── cert-manager/                   # ClusterIssuer + Certificate (Let's Encrypt)
+│   ├── rabbitmq-operators/             # Операторы RabbitMQ (cluster + topology)
 │   ├── storage/                        # StorageClasses (local-path, longhorn-low)
-│   ├── traefik/                        # Traefik HelmRelease и TLSOption
-│   └── flux-operator.yaml              # Flux Operator (Source, HelmRelease, Ingress)
+│   ├── traefik/                        # Traefik HelmRelease
+│   ├── traefik-configs/                # Traefik CRDs (Middleware, TLSOption, IngressRoute для Flux Web UI)
+│   └── flux-operator.yaml              # Flux Operator (OCIRepository + HelmRelease)
 ├── sources/                            # Source CRDs (helm-repositories.yaml, git-repositories, image-automation)
 ├── releases/                           # Базовые инфраструктурные HelmReleases (cert-manager, reflector)
 │   └── apps/                           # HelmRelease приложений, IngressRoutes и единый pvcs.yaml
@@ -23,12 +25,15 @@ clusters/my-cluster/
 
 ## Порядок применения (depends_on)
 
-1. `infrastructure` — namespaces, middlewares, storageclasses, traefik, flux-operator
-2. `sources` — каталог helm-repositories, git-repositories, image-automation
-3. `releases` — cert-manager, reflector (depends_on: infrastructure, sources)
-4. `secrets` — SOPS-зашифрованные секреты (depends_on: infrastructure)
-5. `cert-manager-configs` — ClusterIssuer и wildcard certificate (depends_on: releases, secrets)
-6. `apps` — HelmRelease приложений и pvcs (depends_on: cert-manager-configs)
+1. `sources` — каталог helm-repositories, git-repositories, image-automation
+2. `infrastructure` — cilium, namespaces, storageclasses, traefik HelmRelease, flux-operator (`dependsOn: sources`, `timeout: 10m0s`)
+3. `releases` — cert-manager, reflector (`dependsOn: infrastructure, sources`)
+4. `secrets` — SOPS-зашифрованные секреты (`dependsOn: infrastructure`)
+5. `traefik-configs` — Traefik Middleware, TLSOption (`mtls-strict`) и IngressRoute для Flux Web UI (`dependsOn: infrastructure, secrets`)
+6. `cert-manager-configs` — ClusterIssuer и wildcard certificate (`dependsOn: releases, secrets`)
+7. `rabbitmq-operators` — операторы RabbitMQ (`dependsOn: releases`)
+8. `apps` — HelmRelease приложений и pvcs (`dependsOn: secrets, traefik-configs, cert-manager-configs, rabbitmq-operators`)
+9. `flux-private` — приватный оверлей (`dependsOn: sources, apps`)
 
 ## Добавление нового HelmRelease
 
@@ -100,4 +105,4 @@ flux diff kustomization infrastructure              # посмотреть diff
    kubectl apply -f clusters/my-cluster/flux-system/flux-instance.yaml
    ```
 
-После этого `FluxInstance` развернёт контроллеры Flux и начнёт синхронизацию `clusters/my-cluster` из `ssh://git@github.com/nikmosi/flux-infra.git` (`refs/heads/main`), последовательно применит стадии из `kustomizations/stages.yaml` и автоматически расшифрует все остальные секреты (включая deploy key для `flux-private`).
+После этого `FluxInstance` развернёт контроллеры Flux и начнёт синхронизацию `clusters/my-cluster` из `ssh://git@github.com/nikmosi/flux-infra.git` (`refs/heads/main`), возьмёт `flux-system/flux-instance.yaml` под управление GitOps через корневой `clusters/my-cluster/kustomization.yaml`, последовательно применит стадии из `kustomizations/stages.yaml` и автоматически расшифрует все остальные секреты (включая deploy key для `flux-private`).

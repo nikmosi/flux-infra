@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Contract tests for Flux cold-bootstrap stage ordering and ownership."""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import unittest
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CLUSTER_ROOT = REPO_ROOT / "clusters" / "my-cluster"
+STAGES_FILE = CLUSTER_ROOT / "kustomizations" / "stages.yaml"
+
+TRAEFIK_CR_KINDS = {"Middleware", "TLSOption", "IngressRoute"}
+EXPECTED_CLUSTER_TRAEFIK_CRS = {
+    ("Middleware", "security", "forwardauth-authelia"),
+    ("Middleware", "security", "forwardauth-authelia-cookie"),
+    ("Middleware", "longhorn-system", "longhorn-buffering"),
+    ("TLSOption", "networking", "mtls-strict"),
+    ("IngressRoute", "flux-system", "flux-web-ui"),
+}
+
+_DURATION_PART_RE = re.compile(r"(\d+)(h|m|s)")
+
+
+def _parse_go_duration_seconds(raw: str) -> int:
+    pos = 0
+    total = 0
+    for match in _DURATION_PART_RE.finditer(raw):
+        if match.start() != pos:
+            raise ValueError(f"Unsupported duration format: {raw!r}")
+        value = int(match.group(1))
+        unit = match.group(2)
+        total += value * {"h": 3600, "m": 60, "s": 1}[unit]
+        pos = match.end()
+    if pos != len(raw) or not raw:
+        raise ValueError(f"Unsupported duration format: {raw!r}")
+    return total
+
+
+def _load_stages() -> dict[str, dict[str, Any]]:
+    docs = [
+        doc
+        for doc in yaml.safe_load_all(STAGES_FILE.read_text(encoding="utf-8"))
+        if isinstance(doc, dict)
+        and doc.get("kind") == "Kustomization"
+        and str(doc.get("apiVersion", "")).startswith("kustomize.toolkit.fluxcd.io/")
+    ]
+    return {str(doc["metadata"]["name"]): doc for doc in docs}
+
+
+def _depends_on(stage: dict[str, Any]) -> set[str]:
+    deps = stage.get("spec", {}).get("dependsOn") or []
+    return {str(dep["name"]) for dep in deps}
+
+
+def _render_kustomize(directory: Path) -> list[dict[str, Any]]:
+    result = subprocess.run(
+        ["kustomize", "build", str(directory)],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise AssertionError(f"kustomize build {directory} failed:\n{result.stderr}")
+    return [
+        doc for doc in yaml.safe_load_all(result.stdout) if isinstance(doc, dict)
+    ]
+
+
+class FluxColdBootstrapTests(unittest.TestCase):
+    def test_stage_dependency_graph_is_valid_and_acyclic(self) -> None:
+        stages = _load_stages()
+        for name, stage in stages.items():
+            for dep in _depends_on(stage):
+                self.assertIn(dep, stages, f"stage {name!r} depends on unknown stage {dep!r}")
+
+        visiting: set[str] = set()
+        visited: set[str] = set()
+
+        def visit(node: str) -> None:
+            if node in visited:
+                return
+            self.assertNotIn(node, visiting, f"dependency cycle detected at {node!r}")
+            visiting.add(node)
+            for dep in _depends_on(stages[node]):
+                visit(dep)
+            visiting.remove(node)
+            visited.add(node)
+
+        for name in stages:
+            visit(name)
+
+    def test_infrastructure_timeout_accommodates_traefik_retries(self) -> None:
+        stages = _load_stages()
+        timeout_raw = str(stages["infrastructure"]["spec"]["timeout"])
+        self.assertGreaterEqual(
+            _parse_go_duration_seconds(timeout_raw),
+            600,
+            f"infrastructure timeout {timeout_raw!r} must be at least 10m0s",
+        )
+
+    def test_traefik_helmrepository_available_before_infrastructure(self) -> None:
+        stages = _load_stages()
+        infra = stages["infrastructure"]
+        infra_docs = _render_kustomize(REPO_ROOT / str(infra["spec"]["path"]).lstrip("./"))
+        has_traefik_repo = any(
+            doc.get("kind") == "HelmRepository"
+            and doc.get("metadata", {}).get("name") == "traefik"
+            for doc in infra_docs
+        )
+        depends_on_sources = "sources" in _depends_on(infra)
+        self.assertTrue(
+            has_traefik_repo or depends_on_sources,
+            "Traefik HelmRepository must be co-located in infrastructure "
+            "or gated by dependsOn: [sources]",
+        )
+
+    def test_infrastructure_stage_contains_no_traefik_custom_resources(self) -> None:
+        stages = _load_stages()
+        infra_path = REPO_ROOT / str(stages["infrastructure"]["spec"]["path"]).lstrip("./")
+        infra_docs = _render_kustomize(infra_path)
+        leaked = [
+            (doc.get("kind"), doc.get("metadata", {}).get("name"))
+            for doc in infra_docs
+            if str(doc.get("apiVersion", "")).startswith("traefik.io/")
+            or doc.get("kind") in TRAEFIK_CR_KINDS
+        ]
+        self.assertEqual(
+            leaked,
+            [],
+            f"infrastructure stage must not contain Traefik CRs (CRD deadlock): {leaked}",
+        )
+
+    def test_traefik_custom_resources_live_in_stage_depending_on_infra_and_secrets(self) -> None:
+        stages = _load_stages()
+        found: set[tuple[str, str, str]] = set()
+        traefik_stages: list[str] = []
+
+        for name, stage in stages.items():
+            if name == "apps":
+                continue
+            source_name = stage.get("spec", {}).get("sourceRef", {}).get("name", "flux-system")
+            if source_name != "flux-system":
+                continue
+            stage_path = REPO_ROOT / str(stage["spec"]["path"]).lstrip("./")
+            if not (stage_path / "kustomization.yaml").exists():
+                continue
+            docs = _render_kustomize(stage_path)
+            stage_crs = {
+                (
+                    str(doc.get("kind")),
+                    str(doc.get("metadata", {}).get("namespace", "")),
+                    str(doc.get("metadata", {}).get("name", "")),
+                )
+                for doc in docs
+                if str(doc.get("apiVersion", "")).startswith("traefik.io/")
+                and doc.get("kind") in TRAEFIK_CR_KINDS
+            }
+            if stage_crs:
+                traefik_stages.append(name)
+                deps = _depends_on(stage)
+                self.assertTrue(
+                    {"infrastructure", "secrets"}.issubset(deps),
+                    f"stage {name!r} with Traefik CRs must depend on infrastructure and secrets "
+                    f"(got {sorted(deps)})",
+                )
+                found.update(stage_crs)
+
+        self.assertEqual(
+            found,
+            EXPECTED_CLUSTER_TRAEFIK_CRS,
+            f"missing or unexpected cluster Traefik CRs in non-app stages: {found}",
+        )
+        apps_deps = _depends_on(stages["apps"])
+        for stage_name in traefik_stages:
+            self.assertIn(
+                stage_name,
+                apps_deps,
+                f"apps stage should depend on {stage_name!r}",
+            )
+
+    def test_flux_instance_is_wired_into_root_kustomization(self) -> None:
+        root_docs = _render_kustomize(CLUSTER_ROOT)
+        flux_instances = [
+            doc.get("metadata", {}).get("name")
+            for doc in root_docs
+            if doc.get("kind") == "FluxInstance"
+            and str(doc.get("apiVersion", "")).startswith("fluxcd.controlplane.io/")
+        ]
+        self.assertEqual(
+            flux_instances,
+            ["flux"],
+            "FluxInstance/flux must be rendered by root clusters/my-cluster/kustomization.yaml",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
