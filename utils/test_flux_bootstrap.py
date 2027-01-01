@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 import subprocess
 import unittest
@@ -58,7 +59,12 @@ def _depends_on(stage: dict[str, Any]) -> set[str]:
     return {str(dep["name"]) for dep in deps}
 
 
-def _render_kustomize(directory: Path) -> list[dict[str, Any]]:
+def _stage_path(stage: dict[str, Any]) -> Path:
+    return REPO_ROOT / str(stage["spec"]["path"]).lstrip("./")
+
+
+@functools.cache
+def _render_kustomize(directory: Path) -> tuple[dict[str, Any], ...]:
     result = subprocess.run(
         ["kustomize", "build", str(directory)],
         cwd=REPO_ROOT,
@@ -68,9 +74,9 @@ def _render_kustomize(directory: Path) -> list[dict[str, Any]]:
     )
     if result.returncode != 0:
         raise AssertionError(f"kustomize build {directory} failed:\n{result.stderr}")
-    return [
+    return tuple(
         doc for doc in yaml.safe_load_all(result.stdout) if isinstance(doc, dict)
-    ]
+    )
 
 
 class FluxColdBootstrapTests(unittest.TestCase):
@@ -108,7 +114,7 @@ class FluxColdBootstrapTests(unittest.TestCase):
     def test_traefik_helmrepository_available_before_infrastructure(self) -> None:
         stages = _load_stages()
         infra = stages["infrastructure"]
-        infra_docs = _render_kustomize(REPO_ROOT / str(infra["spec"]["path"]).lstrip("./"))
+        infra_docs = _render_kustomize(_stage_path(infra))
         has_traefik_repo = any(
             doc.get("kind") == "HelmRepository"
             and doc.get("metadata", {}).get("name") == "traefik"
@@ -123,8 +129,7 @@ class FluxColdBootstrapTests(unittest.TestCase):
 
     def test_infrastructure_stage_contains_no_traefik_custom_resources(self) -> None:
         stages = _load_stages()
-        infra_path = REPO_ROOT / str(stages["infrastructure"]["spec"]["path"]).lstrip("./")
-        infra_docs = _render_kustomize(infra_path)
+        infra_docs = _render_kustomize(_stage_path(stages["infrastructure"]))
         leaked = [
             (doc.get("kind"), doc.get("metadata", {}).get("name"))
             for doc in infra_docs
@@ -148,7 +153,7 @@ class FluxColdBootstrapTests(unittest.TestCase):
             source_name = stage.get("spec", {}).get("sourceRef", {}).get("name", "flux-system")
             if source_name != "flux-system":
                 continue
-            stage_path = REPO_ROOT / str(stage["spec"]["path"]).lstrip("./")
+            stage_path = _stage_path(stage)
             if not (stage_path / "kustomization.yaml").exists():
                 continue
             docs = _render_kustomize(stage_path)
