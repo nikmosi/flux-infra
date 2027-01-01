@@ -44,7 +44,6 @@ spec:
         secret: wildcard-xinfra-ru-tls
       traefikCRD:
         enabled: true
-        disableIngressRoute: true
         entryPoints:
           - websecure
         middlewares:
@@ -286,7 +285,6 @@ spec:
           - domain:
               - dozzle.xinfra.ru
               - goldilocks.xinfra.ru
-              - ntfy.xinfra.ru
             policy: one_factor
           - domain:
               - longhorn.xinfra.ru
@@ -553,15 +551,12 @@ spec:
               audience:
                 - https://mcp-homebox.xinfra.ru/mcp
                 - https://mcp-homebox.xinfra.ru
-                - https://mcp-ntfy.xinfra.ru/mcp
-                - https://mcp-ntfy.xinfra.ru
                 - https://mcp-forgejo.xinfra.ru/mcp
                 - https://mcp-forgejo.xinfra.ru
                 - https://mcp-grep.xinfra.ru/mcp
                 - https://mcp-grep.xinfra.ru
               redirect_uris:
                 - https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-${GOOGLE_ACCOUNT_ID}-mcp-homebox_xinfra_ru
-                - https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-${GOOGLE_ACCOUNT_ID}-mcp-ntfy_xinfra_ru
                 - https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-${GOOGLE_ACCOUNT_ID}-mcp-forgejo_xinfra_ru
                 - https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-${GOOGLE_ACCOUNT_ID}-mcp-grep_xinfra_ru
                 - https://vertexaisearch.cloud.google.com/oauth-redirect
@@ -584,35 +579,3 @@ spec:
               pkce_challenge_method: S256
               token_endpoint_auth_method: client_secret_post
               access_token_signed_response_alg: RS256
----
-apiVersion: traefik.io/v1alpha1
-kind: IngressRoute
-metadata:
-  name: authelia
-  namespace: security
-spec:
-  entryPoints:
-    - websecure
-  routes:
-    - match: Host(`auth.xinfra.ru`) && PathPrefix(`/`)
-      kind: Rule
-      middlewares:
-        - name: chain-authelia
-          namespace: security
-      priority: 500
-      services:
-        - kind: Service
-          name: authelia
-          namespace: security
-          passHostHeader: true
-          port: 80
-          responseForwarding:
-            flushInterval: 100ms
-          scheme: http
-          strategy: RoundRobin
-          weight: 10
-  tls:
-    options:
-      name: authelia
-      namespace: security
-    secretName: wildcard-xinfra-ru-tls

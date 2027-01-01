@@ -201,6 +201,42 @@ class ManifestHygieneTests(unittest.TestCase):
             "Asia/Novosibirsk",
         )
 
+    def test_authelia_single_chart_ingressroute_and_no_unused_ntfy(self) -> None:
+        authelia_path = CLUSTER_ROOT / "releases" / "apps" / "authelia.yaml"
+        docs = [
+            d
+            for d in yaml.safe_load_all(authelia_path.read_text(encoding="utf-8"))
+            if isinstance(d, dict)
+        ]
+        self.assertEqual(
+            [d.get("kind") for d in docs],
+            ["HelmRelease"],
+            "authelia.yaml must not define a competing manual IngressRoute alongside HelmRelease",
+        )
+
+        ingress = docs[0]["spec"]["values"]["ingress"]
+        self.assertTrue(ingress.get("enabled"), "authelia ingress must be enabled")
+        traefik_crd = ingress.get("traefikCRD", {})
+        self.assertTrue(traefik_crd.get("enabled"), "authelia ingress.traefikCRD must be enabled")
+        self.assertFalse(
+            traefik_crd.get("disableIngressRoute", False),
+            "authelia must use chart-managed IngressRoute instead of standard Ingress",
+        )
+
+        rules = docs[0]["spec"]["values"]["configMap"]["access_control"]["rules"]
+        domains = [d for rule in rules for d in rule.get("domain", [])]
+        self.assertNotIn("ntfy.xinfra.ru", domains, "unused ntfy.xinfra.ru rule must be removed")
+
+        clients = docs[0]["spec"]["values"]["configMap"]["identity_providers"]["oidc"]["clients"]
+        for client in clients:
+            for field in ("audience", "redirect_uris"):
+                for entry in client.get(field, []):
+                    self.assertNotIn(
+                        "mcp-ntfy",
+                        str(entry),
+                        f"unused mcp-ntfy entry remains in OIDC client {client.get('client_id')}",
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()
