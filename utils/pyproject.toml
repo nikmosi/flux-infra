@@ -5,7 +5,6 @@ description = "Утилиты для администрирования Flux-к�
 requires-python = ">=3.12"
 dependencies = [
   "rich>=13.7",
-  "loguru>=0.7",
   "pyyaml>=6.0.3",
 ]
 

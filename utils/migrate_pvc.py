@@ -26,7 +26,6 @@ from collections.abc import Callable
 from typing import Any, Protocol
 
 import yaml
-from loguru import logger
 from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
@@ -53,43 +52,30 @@ console = Console()
 
 
 # --------------------------------------------------------------------------- #
-#  Logging setup (loguru -> rich sink)
+#  Logging helpers (direct rich console output)
 # --------------------------------------------------------------------------- #
 _LEVEL_STYLES: dict[str, str] = {
-    "TRACE": "dim",
     "DEBUG": "dim cyan",
     "INFO": "bold cyan",
     "SUCCESS": "bold green",
     "WARNING": "bold yellow",
     "ERROR": "bold red",
-    "CRITICAL": "bold white on red",
 }
 
 
-def _rich_sink(message: Any) -> None:
-    """Loguru sink, рендерящий сообщения через rich Console с экранированием markup."""
-    record = message.record
-    level_name = record["level"].name
-    style = _LEVEL_STYLES.get(level_name, "white")
-    time_str = record["time"].strftime("%Y-%m-%d %H:%M:%S")
-    msg = escape(record["message"])
+def log(level: str, message: str) -> None:
+    """Выводит лог-сообщение напрямую через rich Console с экранированием markup."""
+    style = _LEVEL_STYLES.get(level, "white")
+    time_str = time.strftime("%Y-%m-%d %H:%M:%S")
     console.print(
-        f"[dim]{time_str}[/dim] [{style}]{level_name:<8}[/] {msg}",
+        f"[dim]{time_str}[/dim] [{style}]{level:<8}[/] {escape(message)}",
         markup=True,
         highlight=False,
     )
 
 
-def setup_logging(dry_run: bool) -> None:
-    logger.remove()
-    logger.add(_rich_sink, level="DEBUG", colorize=False)
-    if dry_run:
-        logger.warning("DRY-RUN режим: команды не выполняются")
-
-
 def log_cmd(args: list[str]) -> None:
-    cmd = " ".join(args)
-    logger.debug(f"$ {cmd}")
+    log("DEBUG", f"$ {' '.join(args)}")
 
 
 def validate_size(size: str) -> bool:
@@ -224,7 +210,7 @@ def _resolve_target_size(
     if target_size is not None:
         return target_size
     if auto_confirm:
-        logger.info(f"Размер целевого PVC: {source_size} (--yes -> исходный размер)")
+        log("INFO", f"Размер целевого PVC: {source_size} (--yes -> исходный размер)")
         return source_size
     return Prompt.ask(
         "[bold]Размер целевого PVC[/bold]",
@@ -307,7 +293,7 @@ class SubprocessKubectlAdapter:
             check=False,
         )
         if cp.stdout.strip():
-            logger.info(cp.stdout.strip())
+            log("INFO", cp.stdout.strip())
         if cp.returncode != 0:
             raise RuntimeError(f"kubectl apply failed:\n{cp.stderr}")
 
@@ -539,12 +525,12 @@ def wait_for_migrator(
 ) -> None:
     """Стримим логи migrator, затем проверяем статус. Если не Succeeded — повторяем."""
     if runner.dry_run:
-        logger.info("dry-run: пропускаем ожидание migrator")
+        log("INFO", "dry-run: пропускаем ожидание migrator")
         return
 
     deadline = time.time() + MIGRATOR_TIMEOUT_S
     while time.time() < deadline:
-        logger.info("Стриминг логей migrator (kubectl logs -f)...")
+        log("INFO", "Стриминг логов migrator (kubectl logs -f)...")
         try:
             runner.kubectl(
                 ["logs", "-n", runner.namespace, MIGRATOR_POD, "-f"],
@@ -552,21 +538,21 @@ def wait_for_migrator(
                 timeout=600,
             )
         except subprocess.TimeoutExpired:
-            logger.warning("kubectl logs -f превысил таймаут, проверяем статус...")
+            log("WARNING", "kubectl logs -f превысил таймаут, проверяем статус...")
 
         phase = runner.kubectl_jsonpath(
             ["get", "pod", "-n", runner.namespace, MIGRATOR_POD],
             "{.status.phase}",
         )
         if phase == "Succeeded":
-            logger.success(f"Migrator завершён: {phase}")
+            log("SUCCESS", f"Migrator завершён: {phase}")
             return
         if phase == "Failed":
             raise RuntimeError(
                 "Migrator завершился с ошибкой. Проверьте: "
                 f"kubectl logs -n {runner.namespace} {MIGRATOR_POD}"
             )
-        logger.warning(f"Фаза {phase}, продолжаем ожидание...")
+        log("WARNING", f"Фаза {phase}, продолжаем ожидание...")
         sleep_fn(5)
 
     raise RuntimeError(
@@ -599,7 +585,7 @@ def migrate_pvc(
     elif runner.dry_run:
         pvc_data = _DRY_RUN_PVC_DATA
     else:
-        logger.info(f"Чтение спецификации PVC {pvc_name}...")
+        log("INFO", f"Чтение спецификации PVC {pvc_name}...")
         pvc_data = get_pvc_spec(runner, pvc_name)
     source_size = pvc_data["spec"]["resources"]["requests"]["storage"]
     access_modes = pvc_data["spec"].get("accessModes", ["ReadWriteOnce"])
@@ -617,12 +603,13 @@ def migrate_pvc(
 
     size_changed = source_size != target_size
 
-    logger.info(
+    log(
+        "INFO",
         f"storage: {source_size}"
         + (f" -> {target_size}" if size_changed else "")
         + f", accessModes: {access_modes}, "
         f"SC: {current_sc}"
-        + (f" -> {target_sc}" if current_sc != target_sc else "")
+        + (f" -> {target_sc}" if current_sc != target_sc else ""),
     )
 
     if current_sc == target_sc and not confirm_fn(
@@ -630,7 +617,7 @@ def migrate_pvc(
         "Продолжить миграцию?",
         False,
     ):
-        logger.info("Пропуск по запросу пользователя.")
+        log("INFO", "Пропуск по запросу пользователя.")
         return
 
     temp_pvc = f"{pvc_name}-longhorn"
@@ -658,7 +645,7 @@ def migrate_pvc(
         ["scale", wtype, workload, "-n", ns, "--replicas=0"],
         check=True,
     )
-    logger.info("Ожидание остановки подов...")
+    log("INFO", "Ожидание остановки подов...")
     if not runner.dry_run:
         _wait_pods_gone(runner, ns, workload, wtype, selector=wl_selector, sleep_fn=sleep_fn)
 
@@ -666,12 +653,16 @@ def migrate_pvc(
     step(2, total_steps, f"Создание временного PVC {temp_pvc} ({target_sc})")
     manifest = build_pvc_manifest(temp_pvc, ns, target_size, access_modes, target_sc)
     runner.apply_manifest(manifest, title=f"PVC {temp_pvc}")
-    logger.info(f"Ожидание PVC {temp_pvc} -> Bound...")
+    log("INFO", f"Ожидание PVC {temp_pvc} -> Bound...")
     if not runner.dry_run:
         _wait_pvc_bound(runner, ns, temp_pvc, sleep_fn=sleep_fn)
 
     # --- Шаг 3 ---
     step(3, total_steps, "Запуск pod-мигратора для копирования данных")
+    runner.kubectl(
+        ["delete", "pod", MIGRATOR_POD, "-n", ns, "--ignore-not-found", "--wait=true"],
+        check=True,
+    )
     pod_manifest = build_migrator_pod_manifest(
         ns,
         pvc_name,
@@ -705,7 +696,7 @@ def migrate_pvc(
             f"У временного PVC {temp_pvc} отсутствует spec.volumeName. "
             "Миграция прервана до удаления PVC."
         )
-    logger.info(f"PV: {pv_name}")
+    log("INFO", f"PV: {pv_name}")
     runner.kubectl(
         [
             "patch",
@@ -749,7 +740,7 @@ def migrate_pvc(
         pvc_name, ns, target_size, access_modes, target_sc, volume_name=pv_name
     )
     runner.apply_manifest(new_manifest, title=f"PVC {pvc_name}")
-    logger.info(f"Ожидание PVC {pvc_name} -> Bound...")
+    log("INFO", f"Ожидание PVC {pvc_name} -> Bound...")
     if not runner.dry_run:
         _wait_pvc_bound(runner, ns, pvc_name, sleep_fn=sleep_fn)
 
@@ -765,9 +756,7 @@ def migrate_pvc(
                 f"PVC {pvc_name} привязан к неожиданному PV '{final_pv}' "
                 f"(ожидался '{pv_name}')."
             )
-    logger.success(
-        f"PVC {pvc_name} -> PV {final_pv}, SC={final_sc}"
-    )
+    log("SUCCESS", f"PVC {pvc_name} -> PV {final_pv}, SC={final_sc}")
 
     print_final_instructions(ns, wtype, source_size, target_size, target_sc=target_sc)
 
@@ -789,7 +778,7 @@ def _wait_pvc_bound(
             ["get", "pvc", pvc_name, "-n", ns], "{.status.phase}"
         )
         if phase == "Bound":
-            logger.success(f"PVC {pvc_name} -> Bound")
+            log("SUCCESS", f"PVC {pvc_name} -> Bound")
             return
         sleep_fn(3)
     raise RuntimeError(
@@ -850,9 +839,9 @@ def _wait_pods_gone(
             )
         pods = [line.strip() for line in (cp.stdout or "").splitlines() if line.strip()]
         if not pods:
-            logger.success(f"{wtype} {workload}: все поды остановлены")
+            log("SUCCESS", f"{wtype} {workload}: все поды остановлены")
             return
-        logger.debug(f"Ожидание завершения подов: {', '.join(pods)}")
+        log("DEBUG", f"Ожидание завершения подов: {', '.join(pods)}")
         sleep_fn(2)
     raise RuntimeError(
         f"Поды {wtype}/{workload} не остановились за {timeout}с. "
@@ -918,12 +907,13 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    setup_logging(args.dry_run)
+    if args.dry_run:
+        log("WARNING", "DRY-RUN режим: команды не выполняются")
     global _AUTO_CONFIRM
     _AUTO_CONFIRM = args.yes
     runner = Runner(dry_run=args.dry_run, namespace=args.namespace)
 
-    logger.info(f"Namespace: {args.namespace}")
+    log("INFO", f"Namespace: {args.namespace}")
 
     # Проверка доступности kubectl
     if not args.dry_run:
@@ -940,7 +930,7 @@ def main() -> int:
         title="Flux Suspend",
     )
     if not confirm("Вы уже выполнили flux suspend helmrelease?", default=False):
-        logger.info("Сначала приостановьте HelmRelease, затем запустите скрипт снова.")
+        log("INFO", "Сначала приостановьте HelmRelease, затем запустите скрипт снова.")
         return 1
 
     # Выбор типа workload
@@ -959,7 +949,7 @@ def main() -> int:
         idx = menu(f"Выберите {wtype}", workloads)
         workload = workloads[idx]
 
-    logger.info(f"Workload: {wtype}/{workload}")
+    log("INFO", f"Workload: {wtype}/{workload}")
 
     # Выбор PVC
     if args.pvc:
@@ -977,12 +967,12 @@ def main() -> int:
             return 1
         if len(pvcs) == 1:
             pvc_name = pvcs[0]
-            logger.info(f"Найден один PVC: {pvc_name}")
+            log("INFO", f"Найден один PVC: {pvc_name}")
         else:
             idx = menu("Выберите PVC для миграции", pvcs)
             pvc_name = pvcs[idx]
 
-    logger.info(f"PVC для миграции: {pvc_name}")
+    log("INFO", f"PVC для миграции: {pvc_name}")
 
     # Чтение размера исходного PVC для сводки
     pvc_data = _DRY_RUN_PVC_DATA if args.dry_run else get_pvc_spec(runner, pvc_name)
@@ -1028,7 +1018,7 @@ def main() -> int:
     )
     console.print()
     if not confirm("Начать миграцию?", default=False):
-        logger.info("Отменено пользователем.")
+        log("INFO", "Отменено пользователем.")
         return 0
 
     try:
@@ -1045,7 +1035,7 @@ def main() -> int:
             source_pvc_data=pvc_data,
         )
     except KeyboardInterrupt:
-        logger.warning("Прервано пользователем (Ctrl+C).")
+        log("WARNING", "Прервано пользователем (Ctrl+C).")
         print_error_panel(
             "Миграция может быть в незавершённом состоянии.\n"
             f"Проверьте: kubectl get pvc,pod,pv -n {args.namespace}",

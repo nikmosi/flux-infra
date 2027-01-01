@@ -44,6 +44,7 @@ class InMemoryClusterAdapter:
         self.pod_polls: list[list[str]] = []
         self.get_pods_returncode: int = 0
         self.get_pods_stderr: str = ""
+        self.logs_timeouts_remaining: int = 0
         self._pv_seq = 0
 
     def add_pvc(
@@ -135,6 +136,9 @@ class InMemoryClusterAdapter:
             return subprocess.CompletedProcess(["kubectl", *args], 0, "", "")
 
         if cmd == "logs":
+            if self.logs_timeouts_remaining > 0:
+                self.logs_timeouts_remaining -= 1
+                raise subprocess.TimeoutExpired(["kubectl", *args], kw.get("timeout", 600))
             return subprocess.CompletedProcess(["kubectl", *args], 0, "DONE\n", "")
 
         raise AssertionError(f"Unexpected kubectl command: {args}")
@@ -170,6 +174,10 @@ class InMemoryClusterAdapter:
             if jsonpath == "{.spec.storageClassName}":
                 return str(pvc["spec"]["storageClassName"])
         if args[:2] == ["get", "pod"] and jsonpath == "{.status.phase}":
+            pod_name = args[-1]
+            stale_phase = (self.pods.get(pod_name) or {}).get("status", {}).get("phase")
+            if stale_phase is not None:
+                return str(stale_phase)
             if len(self.migrator_phases) > 1:
                 return self.migrator_phases.pop(0)
             return self.migrator_phases[0]
@@ -225,6 +233,11 @@ class InMemoryClusterAdapter:
                 "status": {"phase": "Bound"},
             }
         elif kind == "Pod":
+            if name in self.pods:
+                existing = self.pods[name]
+                if existing.get("spec") != doc.get("spec"):
+                    raise RuntimeError(f'Pod "{name}" is invalid: spec is immutable')
+                return
             self.applied_manifests[name] = doc
             self.pods[name] = doc
         else:
@@ -907,27 +920,22 @@ class MigratePvcTests(unittest.TestCase):
             "15Gi",
         )
 
-    def test_rich_sink_and_log_cmd_handle_bracketed_strings_without_markup_error(self) -> None:
+    def test_log_and_log_cmd_handle_bracketed_strings_without_markup_error(self) -> None:
         buf = io.StringIO()
         test_console = Console(file=buf, force_terminal=False, width=200)
-        mp.logger.remove()
-        sink_id = mp.logger.add(mp._rich_sink, level="DEBUG", colorize=False, catch=False)
-        try:
-            with patch.object(mp, "console", test_console):
-                mp.log_cmd(
-                    [
-                        "kubectl",
-                        "patch",
-                        "pv",
-                        "pv-1",
-                        "--type=json",
-                        '-p=[{"op":"add","path":"/spec/claimRef"}]',
-                    ]
-                )
-                mp.log_cmd(["kubectl", "annotate", "pvc/data", "note=[/foo]"])
-                mp.logger.info("kubectl output with [/bar] and [baz]")
-        finally:
-            mp.logger.remove(sink_id)
+        with patch.object(mp, "console", test_console):
+            mp.log_cmd(
+                [
+                    "kubectl",
+                    "patch",
+                    "pv",
+                    "pv-1",
+                    "--type=json",
+                    '-p=[{"op":"add","path":"/spec/claimRef"}]',
+                ]
+            )
+            mp.log_cmd(["kubectl", "annotate", "pvc/data", "note=[/foo]"])
+            mp.log("INFO", "kubectl output with [/bar] and [baz]")
 
         output = buf.getvalue()
         self.assertIn('[{"op":"add","path":"/spec/claimRef"}]', output)
@@ -944,21 +952,117 @@ class MigratePvcTests(unittest.TestCase):
             "persistentvolumeclaim/demo configured [/spec/claimRef]\n",
             "",
         )
-        mp.logger.remove()
-        sink_id = mp.logger.add(mp._rich_sink, level="DEBUG", colorize=False, catch=False)
-        try:
-            with (
-                patch.object(mp, "console", test_console),
-                patch.object(mp.subprocess, "run", return_value=fake_cp),
-            ):
-                adapter.apply_manifest("apiVersion: v1\nkind: PersistentVolumeClaim\n")
-        finally:
-            mp.logger.remove(sink_id)
+        with (
+            patch.object(mp, "console", test_console),
+            patch.object(mp.subprocess, "run", return_value=fake_cp),
+        ):
+            adapter.apply_manifest("apiVersion: v1\nkind: PersistentVolumeClaim\n")
 
         self.assertIn(
             "persistentvolumeclaim/demo configured [/spec/claimRef]",
             buf.getvalue(),
         )
+
+    def test_retry_deletes_stale_succeeded_migrator_pod_before_applying_new_pod(self) -> None:
+        cluster = InMemoryClusterAdapter("apps", migrator_phases=["Running", "Succeeded"])
+        cluster.deployments["demo"] = {"status": {"readyReplicas": 1}}
+        cluster.add_pvc("demo-data", size="10Gi", sc="local-path")
+        stale_manifest = yaml.safe_load(
+            mp.build_migrator_pod_manifest("apps", "demo-data", "demo-data-longhorn")
+        )
+        stale_manifest["status"] = {"phase": "Succeeded"}
+        cluster.pods[mp.MIGRATOR_POD] = stale_manifest
+
+        mp.migrate_pvc(
+            cluster,
+            "demo-data",
+            "deployment",
+            "demo",
+            target_size="10Gi",
+            target_sc="longhorn-low",
+            sleep_fn=lambda _: None,
+        )
+
+        idx_pre_delete = cluster.events.index(
+            f"kubectl:delete pod {mp.MIGRATOR_POD} -n apps --ignore-not-found --wait=true"
+        )
+        idx_apply_pod = cluster.events.index(f"apply:Pod:{mp.MIGRATOR_POD}")
+        self.assertLess(idx_pre_delete, idx_apply_pod)
+        phase_checks = [
+            e
+            for e in cluster.events
+            if e == f"kubectl_jsonpath:get pod -n apps {mp.MIGRATOR_POD}:{{.status.phase}}"
+        ]
+        self.assertEqual(len(phase_checks), 2)
+
+    def test_retry_deletes_stale_failed_migrator_pod_before_applying_updated_spec(self) -> None:
+        cluster = InMemoryClusterAdapter("apps", migrator_phases=["Succeeded"])
+        cluster.deployments["demo"] = {"status": {"readyReplicas": 1}}
+        cluster.add_pvc("demo-data", size="10Gi", sc="local-path")
+        stale_manifest = yaml.safe_load(
+            mp.build_migrator_pod_manifest(
+                "apps", "demo-data", "demo-data-longhorn", run_as_user=1000
+            )
+        )
+        stale_manifest["status"] = {"phase": "Failed"}
+        cluster.pods[mp.MIGRATOR_POD] = stale_manifest
+
+        mp.migrate_pvc(
+            cluster,
+            "demo-data",
+            "deployment",
+            "demo",
+            target_size="10Gi",
+            target_sc="longhorn-low",
+            run_as_user=0,
+            sleep_fn=lambda _: None,
+        )
+
+        idx_pre_delete = cluster.events.index(
+            f"kubectl:delete pod {mp.MIGRATOR_POD} -n apps --ignore-not-found --wait=true"
+        )
+        idx_apply_pod = cluster.events.index(f"apply:Pod:{mp.MIGRATOR_POD}")
+        self.assertLess(idx_pre_delete, idx_apply_pod)
+        self.assertEqual(
+            cluster.applied_manifests[mp.MIGRATOR_POD]["spec"]["securityContext"]["runAsUser"], 0
+        )
+
+    def test_wait_for_migrator_retries_after_logs_timeout_until_succeeded(self) -> None:
+        cluster = InMemoryClusterAdapter("apps", migrator_phases=["Running", "Succeeded"])
+        cluster.logs_timeouts_remaining = 1
+        sleeps: list[float] = []
+
+        mp.wait_for_migrator(cluster, sleep_fn=sleeps.append)
+
+        self.assertEqual(sleeps, [5])
+        log_calls = [
+            e for e in cluster.events if e == f"kubectl:logs -n apps {mp.MIGRATOR_POD} -f"
+        ]
+        phase_checks = [
+            e
+            for e in cluster.events
+            if e == f"kubectl_jsonpath:get pod -n apps {mp.MIGRATOR_POD}:{{.status.phase}}"
+        ]
+        self.assertEqual(len(log_calls), 2)
+        self.assertEqual(len(phase_checks), 2)
+
+    def test_wait_for_migrator_raises_when_overall_timeout_exceeded(self) -> None:
+        cluster = InMemoryClusterAdapter("apps", migrator_phases=["Running"])
+        cluster.logs_timeouts_remaining = 2
+        sleeps: list[float] = []
+
+        with (
+            patch(
+                "migrate_pvc.time.time",
+                side_effect=[0.0, 100.0, 700.0, float(mp.MIGRATOR_TIMEOUT_S + 1)],
+            ),
+            self.assertRaisesRegex(
+                RuntimeError, f"Migrator не завершился за {mp.MIGRATOR_TIMEOUT_S}с"
+            ),
+        ):
+            mp.wait_for_migrator(cluster, sleep_fn=sleeps.append)
+
+        self.assertEqual(sleeps, [5, 5])
 
 
 if __name__ == "__main__":
