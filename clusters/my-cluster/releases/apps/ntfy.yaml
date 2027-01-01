@@ -22,8 +22,19 @@ spec:
       storageClassName: "longhorn"
     image:
       pullPolicy: Always
-    ingress: {}
+    ingress:
+      className: traefik
+      hosts:
+        - host: ntfy.xinfra.ru
+          paths:
+            - path: /
+              pathType: Prefix
+      tls:
+        - hosts:
+            - ntfy.xinfra.ru
+          secretName: wildcard-xinfra-ru-tls
     ntfy:
       config:
+        base-url: https://ntfy.xinfra.ru
         message-size-limit: 16k
         behind-proxy: true

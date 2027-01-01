@@ -35,6 +35,8 @@ spec:
 
     forgejo:
       replicaCount: 1
+      strategy:
+        type: Recreate
 
       podSecurityContext:
         runAsNonRoot: true
@@ -75,7 +77,26 @@ spec:
           mountPath: /data/gitea/templates/home.tmpl
           subPath: home.tmpl
 
+      ingress:
+        enabled: true
+        className: traefik
+        hosts:
+          - host: git.xinfra.ru
+            paths:
+              - path: /
+                pathType: Prefix
+                port: http
+        tls:
+          - hosts:
+              - git.xinfra.ru
+            secretName: wildcard-xinfra-ru-tls
+
       gitea:
+        oauth:
+          - name: authelia
+            provider: openidConnect
+            existingSecret: forgejo-authelia-oauth
+            autoDiscoverUrl: "https://auth.xinfra.ru/.well-known/openid-configuration"
         config:
           service:
             REQUIRE_SIGNIN_VIEW: false
@@ -94,6 +115,9 @@ spec:
             ADAPTER: redis
             HOST: redis://forgejo-valkey.developer-tools.svc.cluster.local:6379/0?pool_size=100&idle_timeout=180s
           server:
+            DOMAIN: git.xinfra.ru
+            ROOT_URL: https://git.xinfra.ru/
+            SSH_DOMAIN: git.xinfra.ru
             LFS_START_SERVER: true
           lfs:
             ENABLED: true
@@ -108,5 +132,3 @@ spec:
           memory: 256Mi
       persistence:
         storageClassName: "longhorn"
-
-    ingress: {}

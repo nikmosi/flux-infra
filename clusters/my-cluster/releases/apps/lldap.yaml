@@ -33,3 +33,22 @@ spec:
     ingress:
       annotations:
         traefik.ingress.kubernetes.io/router.tls.options: networking-mtls-strict@kubernetescrd
+      hosts:
+        - host: lldap.xinfra.ru
+          paths:
+            - path: /
+              pathType: Prefix
+      tls:
+        - hosts:
+            - lldap.xinfra.ru
+          secretName: wildcard-xinfra-ru-tls
+    bootstrap:
+      users:
+        authelia:
+          email: authelia@xinfra.ru
+        forgejo:
+          email: forgejo@xinfra.ru
+        nikmosi:
+          email: nikmosi@xinfra.ru
+        zot-reader:
+          email: zot-reader@xinfra.ru
