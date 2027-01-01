@@ -7,25 +7,19 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-import yaml
+from manifest_test_helpers import load_doc
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 APPS_ROOT = REPO_ROOT / "clusters" / "my-cluster" / "releases" / "apps"
 
 
-def _load_helm_release(filename: str, name: str) -> dict[str, Any]:
-    path = APPS_ROOT / filename
-    docs = [d for d in yaml.safe_load_all(path.read_text(encoding="utf-8")) if isinstance(d, dict)]
-    for doc in docs:
-        meta = doc.get("metadata")
-        if doc.get("kind") == "HelmRelease" and isinstance(meta, dict) and meta.get("name") == name:
-            return doc
-    raise AssertionError(f"HelmRelease/{name} not found in {path}")
-
-
 class ObservabilityHardeningTests(unittest.TestCase):
     def test_prometheus_prefers_acemagic_via_soft_node_affinity(self) -> None:
-        hr = _load_helm_release("kube-prometheus-stack.yaml", "kube-prometheus-stack")
+        hr = load_doc(
+            APPS_ROOT / "kube-prometheus-stack.yaml",
+            "HelmRelease",
+            "kube-prometheus-stack",
+        )
         prom_spec: dict[str, Any] = hr["spec"]["values"]["prometheus"]["prometheusSpec"]
 
         node_selector = prom_spec.get("nodeSelector", {})
@@ -63,7 +57,7 @@ class ObservabilityHardeningTests(unittest.TestCase):
         )
 
     def test_loki_disables_external_ingress(self) -> None:
-        hr = _load_helm_release("loki.yaml", "loki")
+        hr = load_doc(APPS_ROOT / "loki.yaml", "HelmRelease", "loki")
         ingress: dict[str, Any] = hr["spec"]["values"].get("ingress", {})
         self.assertIs(
             ingress.get("enabled"),
@@ -74,7 +68,7 @@ class ObservabilityHardeningTests(unittest.TestCase):
         self.assertNotIn("tls", ingress)
 
     def test_goldilocks_disables_vpa_admission_controller(self) -> None:
-        hr = _load_helm_release("goldilocks.yaml", "goldilocks")
+        hr = load_doc(APPS_ROOT / "goldilocks.yaml", "HelmRelease", "goldilocks")
         vpa: dict[str, Any] = hr["spec"]["values"]["vpa"]
         admission_controller: dict[str, Any] = vpa.get("admissionController", {})
         self.assertIs(

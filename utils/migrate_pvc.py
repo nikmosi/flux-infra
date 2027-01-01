@@ -218,6 +218,21 @@ def confirm(prompt: str, default: bool = False) -> bool:
     return Confirm.ask(f"[bold]{prompt}[/bold]", default=default, console=console)
 
 
+def _resolve_target_size(
+    target_size: str | None, source_size: str, auto_confirm: bool
+) -> str:
+    if target_size is not None:
+        return target_size
+    if auto_confirm:
+        logger.info(f"Размер целевого PVC: {source_size} (--yes -> исходный размер)")
+        return source_size
+    return Prompt.ask(
+        "[bold]Размер целевого PVC[/bold]",
+        default=source_size,
+        console=console,
+    ).strip()
+
+
 # --------------------------------------------------------------------------- #
 #  Cluster seam (Port & Production Adapter)
 # --------------------------------------------------------------------------- #
@@ -591,16 +606,7 @@ def migrate_pvc(
     current_sc = pvc_data["spec"].get("storageClassName", "")
 
     # Запрос целевого размера (аргумент или интерактивно)
-    if target_size is None:
-        if _AUTO_CONFIRM:
-            target_size = source_size
-        else:
-            target_size = Prompt.ask(
-                "[bold]Размер целевого PVC[/bold]",
-                default=source_size,
-                console=console,
-            ).strip()
-    assert target_size is not None
+    target_size = _resolve_target_size(target_size, source_size, _AUTO_CONFIRM)
     if not validate_size(target_size):
         print_error_panel(
             f"Некорректный размер PVC: '{target_size}'.\n"
@@ -983,32 +989,15 @@ def main() -> int:
     source_size = pvc_data["spec"]["resources"]["requests"]["storage"]
 
     # Запрос целевого размера
-    target_size: str
-    if args.target_size:
-        target_size = args.target_size
-        if not validate_size(target_size):
-            print_error_panel(
-                f"Некорректный --target-size: '{target_size}'.\n"
-                "Ожидается формат <число><суффикс>, например: 15Gi, 500Mi, 2Ti.\n"
-                "Допустимые суффиксы: Ki, Mi, Gi, Ti, Pi, Ei."
-            )
-            return 1
-    elif args.yes:
-        target_size = source_size
-        logger.info(f"Размер целевого PVC: {target_size} (--yes -> исходный размер)")
-    else:
-        target_size = Prompt.ask(
-            "[bold]Размер целевого PVC[/bold]",
-            default=source_size,
-            console=console,
-        ).strip()
-        if not validate_size(target_size):
-            print_error_panel(
-                f"Некорректный размер PVC: '{target_size}'.\n"
-                "Ожидается формат <число><суффикс>, например: 15Gi, 500Mi, 2Ti.\n"
-                "Допустимые суффиксы: Ki, Mi, Gi, Ti, Pi, Ei."
-            )
-            return 1
+    target_size = _resolve_target_size(args.target_size, source_size, args.yes)
+    if not validate_size(target_size):
+        label = "--target-size" if args.target_size is not None else "размер PVC"
+        print_error_panel(
+            f"Некорректный {label}: '{target_size}'.\n"
+            "Ожидается формат <число><суффикс>, например: 15Gi, 500Mi, 2Ti.\n"
+            "Допустимые суффиксы: Ki, Mi, Gi, Ti, Pi, Ei."
+        )
+        return 1
 
     # Предупреждение при уменьшении
     src_gib = parse_size_gib(source_size)
