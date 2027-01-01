@@ -6,6 +6,5 @@ resources:
 - namespaces/
 - storage/
 - traefik/traefik-helmrelease.yaml
-- traefik/tlsoption-strictverify.yaml
 - flux-operator.yaml
 - cluster-settings.yaml

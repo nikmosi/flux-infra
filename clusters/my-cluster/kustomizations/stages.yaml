@@ -5,6 +5,8 @@ metadata:
   name: infrastructure
   namespace: flux-system
 spec:
+  dependsOn:
+    - name: sources
   interval: 10m0s
   path: ./clusters/my-cluster/infrastructure
   prune: true
@@ -12,7 +14,7 @@ spec:
   sourceRef:
     kind: GitRepository
     name: flux-system
-  timeout: 3m0s
+  timeout: 10m0s
   wait: true
   decryption:
     provider: sops
@@ -91,6 +93,29 @@ spec:
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
+  name: traefik-configs
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: infrastructure
+    - name: secrets
+  interval: 10m0s
+  path: ./clusters/my-cluster/infrastructure/traefik-configs
+  prune: true
+  retryInterval: 2m0s
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  timeout: 3m0s
+  wait: true
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
   name: cert-manager-configs
   namespace: flux-system
 spec:
@@ -141,6 +166,7 @@ metadata:
 spec:
   dependsOn:
     - name: secrets
+    - name: traefik-configs
     - name: cert-manager-configs
     - name: rabbitmq-operators
   interval: 10m0s

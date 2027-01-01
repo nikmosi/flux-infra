@@ -41,26 +41,3 @@ spec:
     resources:
       limits:
         cpu: 500m
----
-apiVersion: traefik.io/v1alpha1
-kind: IngressRoute
-metadata:
-  name: flux-web-ui
-  namespace: flux-system
-spec:
-  entryPoints:
-    - websecure
-  routes:
-    - match: Host(`flux.xinfra.ru`)
-      kind: Rule
-      middlewares:
-        - name: forwardauth-authelia
-          namespace: security
-      services:
-        - name: flux-operator
-          port: 9080
-  tls:
-    options:
-      name: mtls-strict
-      namespace: networking
-    secretName: wildcard-xinfra-ru-tls
