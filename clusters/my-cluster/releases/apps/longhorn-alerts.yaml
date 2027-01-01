@@ -14,37 +14,67 @@ spec:
       rules:
         - alert: LonghornVolumeActualSpaceWarning
           expr: >-
-            (clamp_min(
-              longhorn_volume_actual_size_bytes
-              - on(namespace, volume) group_left() (
-                sum by (namespace, volume) (longhorn_snapshot_actual_size_bytes)
-                or on(namespace, volume) (0 * max by (namespace, volume) (longhorn_volume_actual_size_bytes))
-              ),
-              0
-            ) / (longhorn_volume_capacity_bytes > 0)) * 100 > 85
+            (
+              max by (pvc_namespace, pvc) (
+                label_replace(
+                  label_replace(kubelet_volume_stats_used_bytes, "pvc_namespace", "$1", "namespace", "(.*)"),
+                  "pvc", "$1", "persistentvolumeclaim", "(.*)"
+                )
+              )
+              /
+              (
+                max by (pvc_namespace, pvc) (
+                  label_replace(
+                    label_replace(
+                      kubelet_volume_stats_used_bytes + kubelet_volume_stats_available_bytes,
+                      "pvc_namespace", "$1", "namespace", "(.*)"
+                    ),
+                    "pvc", "$1", "persistentvolumeclaim", "(.*)"
+                  )
+                ) > 0
+              )
+            ) * 100
+            * on(pvc_namespace, pvc) group_right() (
+              max by (namespace, volume, pvc, pvc_namespace, node) (longhorn_volume_capacity_bytes{pvc!=""}) * 0 + 1
+            ) > 85
           for: 5m
           labels:
             severity: warning
           annotations:
-            summary: "Longhorn volume {{ $labels.volume }} actual space (excluding snapshots) is over 85%"
-            description: "Non-snapshot actual space used by Longhorn volume {{ $labels.volume }} (PVC: {{ $labels.pvc_namespace }}/{{ $labels.pvc }}) is at {{ $value | printf \"%.1f\" }}% of provisioned capacity."
+            summary: "Longhorn volume {{ $labels.volume }} filesystem usage is over 85%"
+            description: "Filesystem usage on Longhorn volume {{ $labels.volume }} (PVC: {{ $labels.pvc_namespace }}/{{ $labels.pvc }}, node: {{ $labels.node }}) is at {{ $value | printf \"%.1f\" }}% of usable capacity."
 
         - alert: LonghornVolumeActualSpaceCritical
           expr: >-
-            (clamp_min(
-              longhorn_volume_actual_size_bytes
-              - on(namespace, volume) group_left() (
-                sum by (namespace, volume) (longhorn_snapshot_actual_size_bytes)
-                or on(namespace, volume) (0 * max by (namespace, volume) (longhorn_volume_actual_size_bytes))
-              ),
-              0
-            ) / (longhorn_volume_capacity_bytes > 0)) * 100 > 95
+            (
+              max by (pvc_namespace, pvc) (
+                label_replace(
+                  label_replace(kubelet_volume_stats_used_bytes, "pvc_namespace", "$1", "namespace", "(.*)"),
+                  "pvc", "$1", "persistentvolumeclaim", "(.*)"
+                )
+              )
+              /
+              (
+                max by (pvc_namespace, pvc) (
+                  label_replace(
+                    label_replace(
+                      kubelet_volume_stats_used_bytes + kubelet_volume_stats_available_bytes,
+                      "pvc_namespace", "$1", "namespace", "(.*)"
+                    ),
+                    "pvc", "$1", "persistentvolumeclaim", "(.*)"
+                  )
+                ) > 0
+              )
+            ) * 100
+            * on(pvc_namespace, pvc) group_right() (
+              max by (namespace, volume, pvc, pvc_namespace, node) (longhorn_volume_capacity_bytes{pvc!=""}) * 0 + 1
+            ) > 95
           for: 5m
           labels:
             severity: critical
           annotations:
-            summary: "Longhorn volume {{ $labels.volume }} actual space (excluding snapshots) is critically full (> 95%)"
-            description: "Non-snapshot actual space used by Longhorn volume {{ $labels.volume }} (PVC: {{ $labels.pvc_namespace }}/{{ $labels.pvc }}) is at {{ $value | printf \"%.1f\" }}% of provisioned capacity."
+            summary: "Longhorn volume {{ $labels.volume }} filesystem usage is critically full (> 95%)"
+            description: "Filesystem usage on Longhorn volume {{ $labels.volume }} (PVC: {{ $labels.pvc_namespace }}/{{ $labels.pvc }}, node: {{ $labels.node }}) is at {{ $value | printf \"%.1f\" }}% of usable capacity."
 
         - alert: LonghornDiskStorageWarning
           expr: (longhorn_disk_usage_bytes / longhorn_disk_capacity_bytes) * 100 > 80
@@ -110,7 +140,7 @@ spec:
             severity: critical
           annotations:
             summary: "One or more Longhorn nodes are offline"
-            description: "{{ $value }} Longhorn storage node(s) are offline/not ready, or Longhorn node metrics are missing, for more than 5 minutes."
+            description: "One or more Longhorn storage nodes are offline/not ready, or Longhorn node metrics are missing, for more than 5 minutes (value: {{ $value }}; 1 on missing-metric alerts)."
 
         - alert: LonghornBackupFailed
           expr: longhorn_backup_state == 4

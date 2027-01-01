@@ -57,10 +57,10 @@ ALERT_INHIBITION_PAIRS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("QingpingCriticalPM25", "QingpingHighPM25", ("namespace", "device_name")),
     ("QingpingBatteryCritical", "QingpingBatteryLow", ("namespace", "device_name")),
 )
-LONGHORN_SNAPSHOT_AWARE_ALERTS = frozenset(
+LONGHORN_VOLUME_SPACE_ALERTS = frozenset(
     {"LonghornVolumeActualSpaceWarning", "LonghornVolumeActualSpaceCritical"}
 )
-_AM_MATCHER_RE = re.compile(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*(=~|!~|!=|=)\s*(.*)\s*")
+_AM_MATCHER_RE = re.compile(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*(=~|!~|!=|=)\s*(.*?)\s*")
 _ABSENT_READY_RE = re.compile(
     r'absent\(\s*longhorn_node_status\{\s*condition\s*=\s*"ready"\s*\}\s*\)'
 )
@@ -504,15 +504,24 @@ def _verify_prometheus_rule(
                         f"{label}: alert LonghornNodeDown must include absent() coverage for "
                         'longhorn_node_count_total and longhorn_node_status{condition="ready"}'
                     )
-            elif alert_name in LONGHORN_SNAPSHOT_AWARE_ALERTS and (
-                "longhorn_snapshot_actual_size_bytes" not in expr
-                or "group_left" not in expr
-                or "clamp_min(" not in expr
-            ):
-                errors.append(
-                    f"{label}: alert {alert_name} must subtract "
-                    "longhorn_snapshot_actual_size_bytes with group_left and clamp_min()"
-                )
+            elif alert_name in LONGHORN_VOLUME_SPACE_ALERTS:
+                if "longhorn_snapshot_actual_size_bytes" in expr:
+                    errors.append(
+                        f"{label}: alert {alert_name} must not subtract "
+                        "longhorn_snapshot_actual_size_bytes (hides real filesystem usage "
+                        "after snapshots)"
+                    )
+                if (
+                    "kubelet_volume_stats_used_bytes" not in expr
+                    or "kubelet_volume_stats_available_bytes" not in expr
+                    or "longhorn_volume_capacity_bytes" not in expr
+                    or "group_right" not in expr
+                ):
+                    errors.append(
+                        f"{label}: alert {alert_name} must measure filesystem usage via "
+                        "kubelet_volume_stats_used_bytes and kubelet_volume_stats_available_bytes "
+                        "joined with longhorn_volume_capacity_bytes (group_right)"
+                    )
 
 
 def verify_observability(repo_root: Path) -> list[str]:
@@ -552,6 +561,7 @@ def verify_observability(repo_root: Path) -> list[str]:
                 kind == "HelmRelease"
                 and isinstance(metadata, dict)
                 and metadata.get("name") == "kube-prometheus-stack"
+                and metadata.get("namespace") == "monitoring"
             ):
                 has_alertmanager_hr = True
                 spec = doc.get("spec")

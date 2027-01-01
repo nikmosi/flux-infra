@@ -8,6 +8,10 @@ import unittest
 from typing import Any
 
 from manifest_test_helpers import APPS_DIR, CLUSTER_ROOT, OPERATORS_DIR, load_doc
+from verify_observability import (
+    ALERT_INHIBITION_PAIRS,
+    _labels_match_am_matchers,
+)
 
 GRAFANA_ADMIN_SECRET = CLUSTER_ROOT / "secrets" / "grafana-admin.enc.yaml"
 GRAFANA_ADMIN_SECRET_NAME = "grafana-admin"
@@ -32,31 +36,6 @@ def _extra_manifest(hr: dict[str, Any], kind: str, name: str) -> dict[str, Any]:
     raise AssertionError(f"extraManifest {kind}/{name} not found in HelmRelease")
 
 
-def _parse_am_matcher(raw: str) -> tuple[str, str, str]:
-    match = re.fullmatch(r'\s*([A-Za-z_][A-Za-z0-9_]*)\s*(=~|!~|!=|=)\s*(.*)\s*', raw)
-    if not match:
-        raise AssertionError(f"Invalid Alertmanager matcher syntax: {raw!r}")
-    name, op, value = match.groups()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
-        value = value[1:-1]
-    return name, op, value
-
-
-def _labels_match_all(labels: dict[str, str], matchers: list[str]) -> bool:
-    for raw in matchers:
-        name, op, expected = _parse_am_matcher(raw)
-        actual = labels.get(name, "")
-        if op == "=" and actual != expected:
-            return False
-        if op == "!=" and actual == expected:
-            return False
-        if op == "=~" and re.fullmatch(expected, actual) is None:
-            return False
-        if op == "!~" and re.fullmatch(expected, actual) is not None:
-            return False
-    return True
-
-
 def _is_inhibited(
     source: dict[str, str],
     target: dict[str, str],
@@ -68,9 +47,9 @@ def _is_inhibited(
         src_matchers = rule.get("source_matchers") or []
         tgt_matchers = rule.get("target_matchers") or []
         equal = rule.get("equal") or []
-        if not _labels_match_all(source, src_matchers):
+        if not _labels_match_am_matchers(source, src_matchers):
             continue
-        if not _labels_match_all(target, tgt_matchers):
+        if not _labels_match_am_matchers(target, tgt_matchers):
             continue
         if all(
             lbl in source and lbl in target and source[lbl] == target[lbl]
@@ -230,6 +209,12 @@ class ObservabilityHardeningTests(unittest.TestCase):
         self.assertIn("ConfigMap", checksum)
         self.assertIn("sha256sum", checksum)
         self.assertIn(".data", checksum)
+        self.assertRegex(
+            checksum,
+            r'\{\{\s*if kindIs "map" \.\s*\}\}\{\{\s*if and\s+\(eq \.kind "ConfigMap"\)',
+            "checksum/config must nest kindIs map guard because Go template 'and' "
+            "does not short-circuit",
+        )
 
     def test_grafana_sidecars_probe_distinct_healthz_endpoints(self) -> None:
         hr = load_doc(
@@ -286,52 +271,24 @@ class ObservabilityHardeningTests(unittest.TestCase):
             "inhibit_rules", []
         )
 
-        pairs: list[tuple[str, str, dict[str, str], dict[str, str]]] = [
-            (
-                "LonghornVolumeActualSpaceCritical",
-                "LonghornVolumeActualSpaceWarning",
-                {"namespace": "longhorn-system", "volume": "pvc-1"},
-                {"namespace": "longhorn-system", "volume": "pvc-2"},
-            ),
-            (
-                "LonghornDiskStorageCritical",
-                "LonghornDiskStorageWarning",
-                {"namespace": "longhorn-system", "node": "acemagic", "disk": "disk-a"},
-                {"namespace": "longhorn-system", "node": "acemagic", "disk": "disk-b"},
-            ),
-            (
-                "LonghornNodeStorageCritical",
-                "LonghornNodeStorageWarning",
-                {"namespace": "longhorn-system", "node": "acemagic"},
-                {"namespace": "longhorn-system", "node": "dns"},
-            ),
-            (
-                "LonghornVolumeFault",
-                "LonghornVolumeDegraded",
-                {"namespace": "longhorn-system", "volume": "pvc-1"},
-                {"namespace": "longhorn-system", "volume": "pvc-2"},
-            ),
-            (
-                "QingpingCriticallyHighCO2",
-                "QingpingHighCO2",
-                {"namespace": "apps", "device_name": "Living Room"},
-                {"namespace": "apps", "device_name": "Bedroom"},
-            ),
-            (
-                "QingpingCriticalPM25",
-                "QingpingHighPM25",
-                {"namespace": "apps", "device_name": "Living Room"},
-                {"namespace": "apps", "device_name": "Bedroom"},
-            ),
-            (
-                "QingpingBatteryCritical",
-                "QingpingBatteryLow",
-                {"namespace": "apps", "device_name": "Living Room"},
-                {"namespace": "apps", "device_name": "Bedroom"},
-            ),
-        ]
+        sample_values: dict[str, tuple[str, str]] = {
+            "namespace": ("longhorn-system", "apps"),
+            "volume": ("pvc-1", "pvc-2"),
+            "node": ("acemagic", "dns"),
+            "disk": ("disk-a", "disk-b"),
+            "device_name": ("Living Room", "Bedroom"),
+        }
 
-        for crit_name, warn_name, same_labels, other_labels in pairs:
+        for crit_name, warn_name, required_equal in ALERT_INHIBITION_PAIRS:
+            same_labels = {lbl: sample_values[lbl][0] for lbl in required_equal}
+            other_labels = {
+                lbl: (
+                    sample_values[lbl][1]
+                    if lbl == required_equal[-1]
+                    else sample_values[lbl][0]
+                )
+                for lbl in required_equal
+            }
             source = {"alertname": crit_name, "severity": "critical", **same_labels}
             target_same = {"alertname": warn_name, "severity": "warning", **same_labels}
             target_other = {"alertname": warn_name, "severity": "warning", **other_labels}
@@ -362,8 +319,15 @@ class ObservabilityHardeningTests(unittest.TestCase):
             expr,
             r'max\(\s*absent\(longhorn_node_status\{condition="ready"\}\)\s*\)',
         )
+        desc = str((rules["LonghornNodeDown"].get("annotations") or {}).get("description", ""))
+        self.assertNotRegex(
+            desc,
+            r"^\{\{\s*\$value\s*\}\}\s+Longhorn",
+            "LonghornNodeDown description must not present $value as node count "
+            "because absent() branches emit 1",
+        )
 
-    def test_longhorn_volume_actual_space_alerts_subtract_snapshots(self) -> None:
+    def test_longhorn_volume_actual_space_alerts_measure_filesystem_usage(self) -> None:
         prom_rule = load_doc(
             APPS_DIR / "longhorn-alerts.yaml",
             "PrometheusRule",
@@ -380,12 +344,14 @@ class ObservabilityHardeningTests(unittest.TestCase):
             ("LonghornVolumeActualSpaceCritical", "> 95"),
         ):
             expr = " ".join(str(rules[alert_name]["expr"]).split())
-            self.assertIn("longhorn_snapshot_actual_size_bytes", expr, alert_name)
-            self.assertIn("group_left()", expr, alert_name)
-            self.assertIn("clamp_min(", expr, alert_name)
-            self.assertIn("longhorn_volume_capacity_bytes > 0", expr, alert_name)
-            self.assertIn("0 * max by (namespace, volume)", expr, alert_name)
-            self.assertTrue(expr.endswith(threshold), f"{alert_name}: {expr!r}")
+            self.assertNotIn("longhorn_snapshot_actual_size_bytes", expr, alert_name)
+            self.assertIn("kubelet_volume_stats_used_bytes", expr, alert_name)
+            self.assertIn("kubelet_volume_stats_available_bytes", expr, alert_name)
+            self.assertIn("longhorn_volume_capacity_bytes", expr, alert_name)
+            self.assertIn("group_right()", expr, alert_name)
+            for lbl in ("namespace", "volume", "pvc", "pvc_namespace", "node"):
+                self.assertIn(lbl, expr, f"{alert_name} must preserve label {lbl!r}")
+            self.assertIn(threshold, expr, f"{alert_name}: {expr!r}")
 
 
 if __name__ == "__main__":

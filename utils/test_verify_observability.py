@@ -12,7 +12,7 @@ from typing import Any
 import yaml
 
 from manifest_test_helpers import REPO_ROOT
-from verify_observability import verify_observability
+from verify_observability import _parse_am_matcher, verify_observability
 
 
 def _write_yaml(path: Path, doc: dict[str, Any]) -> None:
@@ -666,8 +666,11 @@ class VerifyObservabilityTests(unittest.TestCase):
                                     {
                                         "alert": "LonghornVolumeActualSpaceCritical",
                                         "expr": (
-                                            "(longhorn_volume_actual_size_bytes / "
-                                            "longhorn_volume_capacity_bytes) * 100 > 95"
+                                            "(clamp_min(longhorn_volume_actual_size_bytes "
+                                            "- on(namespace, volume) group_left() "
+                                            "sum by (namespace, volume) "
+                                            "(longhorn_snapshot_actual_size_bytes), 0) / "
+                                            "(longhorn_volume_capacity_bytes > 0)) * 100 > 95"
                                         ),
                                         "for": "5m",
                                         "labels": {"severity": "critical"},
@@ -684,7 +687,7 @@ class VerifyObservabilityTests(unittest.TestCase):
             self.assertTrue(
                 any(
                     "LonghornVolumeActualSpaceWarning" in e
-                    and "longhorn_snapshot_actual_size_bytes" in e
+                    and "kubelet_volume_stats_used_bytes" in e
                     for e in errors
                 ),
                 errors,
@@ -697,6 +700,66 @@ class VerifyObservabilityTests(unittest.TestCase):
                 ),
                 errors,
             )
+
+    def test_parse_am_matcher_strips_trailing_whitespace(self) -> None:
+        self.assertEqual(
+            _parse_am_matcher('alertname = "LonghornVolumeFault"   '),
+            ("alertname", "=", "LonghornVolumeFault"),
+        )
+        self.assertEqual(
+            _parse_am_matcher("severity = critical  "),
+            ("severity", "=", "critical"),
+        )
+
+    def test_ignores_kube_prometheus_stack_helmrelease_outside_monitoring_ns(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_yaml(root / "clusters/apps/dash.yaml", _valid_dashboard_cm())
+            _write_yaml(
+                root / "clusters/apps/alerts.yaml",
+                {
+                    "apiVersion": "monitoring.coreos.com/v1",
+                    "kind": "PrometheusRule",
+                    "metadata": {
+                        "name": "qingping-alert-rules",
+                        "namespace": "monitoring",
+                        "labels": {"role": "alert-rules"},
+                    },
+                    "spec": {
+                        "groups": [
+                            {
+                                "name": "qingping.rules",
+                                "rules": [
+                                    {
+                                        "alert": "QingpingHighCO2",
+                                        "expr": "x > 1000",
+                                        "for": "5m",
+                                        "labels": {"severity": "warning"},
+                                        "annotations": {"summary": "warn"},
+                                    },
+                                    {
+                                        "alert": "QingpingCriticallyHighCO2",
+                                        "expr": "x > 1400",
+                                        "for": "3m",
+                                        "labels": {"severity": "critical"},
+                                        "annotations": {"summary": "crit"},
+                                    },
+                                ],
+                            }
+                        ]
+                    },
+                },
+            )
+            _write_yaml(
+                root / "clusters/other/kps.yaml",
+                {
+                    "apiVersion": "helm.toolkit.fluxcd.io/v2",
+                    "kind": "HelmRelease",
+                    "metadata": {"name": "kube-prometheus-stack", "namespace": "other"},
+                    "spec": {"values": {"alertmanager": {"config": {"inhibit_rules": []}}}},
+                },
+            )
+            self.assertEqual(verify_observability(root), [])
 
 
 if __name__ == "__main__":

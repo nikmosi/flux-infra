@@ -799,7 +799,7 @@ spec:
           template:
             metadata:
               annotations:
-                checksum/config: '{{ range .Values.extraManifests }}{{ if and (kindIs "map" .) (eq .kind "ConfigMap") (eq .metadata.name "alertmanager-ntfy-adapter") }}{{ toYaml .data | sha256sum }}{{ end }}{{ end }}'
+                checksum/config: '{{ range .Values.extraManifests }}{{ if kindIs "map" . }}{{ if and (eq .kind "ConfigMap") (eq .metadata.name "alertmanager-ntfy-adapter") }}{{ toYaml .data | sha256sum }}{{ end }}{{ end }}{{ end }}'
               labels:
                 app.kubernetes.io/name: alertmanager-ntfy-adapter
             spec:
