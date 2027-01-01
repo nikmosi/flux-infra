@@ -1,1 +1,7 @@
-/home/nik/.config/sops-nix/secrets/rendered/sops-flux
+---
+creation_rules:
+  - path_regex: (^|/)clusters/my-cluster/secrets/.*\.ya?ml$
+    encrypted_regex: "^(data|stringData)$"
+    age: age1xtaan5pavyap70dhgj3n34grsjqcwt66rhsrcfk3dcp04l47sassanmyk0
+  - path_regex: \.ya?ml$
+    age: age1xtaan5pavyap70dhgj3n34grsjqcwt66rhsrcfk3dcp04l47sassanmyk0

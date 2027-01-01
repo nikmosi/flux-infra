@@ -46,7 +46,7 @@ in
       enable = true;
       name = "Secret guardrails";
       entry = "scripts/check-secret-guardrails.sh";
-      files = "\\.ya?ml$";
+      files = "(\\.ya?ml$|(^|/)Kustomization$)";
       excludes = [ "^.*/templates/" ];
       pass_filenames = true;
     };

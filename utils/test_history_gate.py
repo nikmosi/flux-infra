@@ -498,6 +498,95 @@ class HistoryGateTests(unittest.TestCase):
         )
         self.assertEqual(findings, [])
 
+    def _run_gate_with_trufflehog_stub(self, stub_body: str) -> subprocess.CompletedProcess[str]:
+        stub_bin = Path(self._tmp.name) / "stub-bin"
+        stub_bin.mkdir(exist_ok=True)
+        stub = stub_bin / "trufflehog"
+        stub.write_text(f"#!/usr/bin/env bash\n{stub_body}\n", encoding="utf-8")
+        stub.chmod(0o755)
+        env = _clean_git_env()
+        env["PATH"] = f"{stub_bin}:{env.get('PATH', '')}"
+        return subprocess.run(
+            [sys.executable, str(GATE_SCRIPT), "--repo", str(self.repo)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+
+    def test_trufflehog_clean_exit_passes_gate(self) -> None:
+        (self.repo / "README.md").write_text("clean\n", encoding="utf-8")
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "docs: clean")
+
+        res = self._run_gate_with_trufflehog_stub("exit 0")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("PASS: 0 history gate findings", res.stdout)
+
+    def test_trufflehog_parses_json_findings_and_ignores_noise(self) -> None:
+        (self.repo / "README.md").write_text("clean\n", encoding="utf-8")
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "docs: clean")
+
+        finding_full = json.dumps(
+            {
+                "DetectorName": "GitHub",
+                "Verified": True,
+                "SourceMetadata": {
+                    "Data": {
+                        "Git": {
+                            "commit": "0123456789abcdef0123456789abcdef01234567",
+                            "file": "clusters/leaked.yaml",
+                        }
+                    }
+                },
+            }
+        )
+        finding_minimal = json.dumps(
+            {
+                "DetectorName": "Generic",
+                "SourceMetadata": "unexpected-shape",
+            }
+        )
+        info_line = json.dumps({"level": "info", "msg": "finished scanning"})
+        stub_body = (
+            "cat <<'EOF'\n"
+            "\n"
+            "not-valid-json\n"
+            f"{info_line}\n"
+            f"{finding_full}\n"
+            f"{finding_minimal}\n"
+            "EOF\n"
+            "exit 183"
+        )
+        res = self._run_gate_with_trufflehog_stub(stub_body)
+        self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn(
+            "[trufflehog] commit:0123456789 (clusters/leaked.yaml): Detector=GitHub verified=True",
+            res.stderr,
+        )
+        self.assertIn(
+            "[trufflehog] commit: (): Detector=Generic verified=False",
+            res.stderr,
+        )
+        self.assertIn("FAIL: 2 history gate finding(s)", res.stderr)
+
+    def test_trufflehog_nonzero_without_json_findings_fails_closed(self) -> None:
+        (self.repo / "README.md").write_text("clean\n", encoding="utf-8")
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "docs: clean")
+
+        stub_body = (
+            "echo 'fatal: unable to open git repo' >&2\n"
+            "exit 2"
+        )
+        res = self._run_gate_with_trufflehog_stub(stub_body)
+        self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("[trufflehog]", res.stderr)
+        self.assertIn(str(self.repo.resolve()), res.stderr)
+        self.assertIn("trufflehog exited with code 2: fatal: unable to open git repo", res.stderr)
+        self.assertIn("FAIL: 1 history gate finding(s)", res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -334,6 +334,235 @@ class SecretGuardrailTests(unittest.TestCase):
             result = _run_guardrail(multidoc)
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_rejects_plaintext_secrets_inside_list_and_secret_list(self) -> None:
+        cases = (
+            (
+                "list-secret.yaml",
+                "apiVersion: v1\n"
+                "kind: List\n"
+                "items:\n"
+                "  - apiVersion: v1\n"
+                "    kind: ConfigMap\n"
+                "    metadata:\n"
+                "      name: cm\n"
+                "  - apiVersion: v1\n"
+                "    kind: Secret\n"
+                "    metadata:\n"
+                "      name: leaked-in-list\n"
+                "    stringData:\n"
+                "      token: super-secret\n",
+            ),
+            (
+                "nested-list-secret.yaml",
+                "apiVersion: v1\n"
+                "kind: List\n"
+                "items:\n"
+                "  - apiVersion: v1\n"
+                "    kind: List\n"
+                "    items:\n"
+                "      - apiVersion: v1\n"
+                "        kind: Secret\n"
+                "        metadata:\n"
+                "          name: deeply-leaked\n"
+                "        data:\n"
+                "          token: c2VjcmV0\n",
+            ),
+            (
+                "secret-list.yaml",
+                "apiVersion: v1\n"
+                "kind: SecretList\n"
+                "items:\n"
+                "  - apiVersion: v1\n"
+                "    kind: Secret\n"
+                "    metadata:\n"
+                "      name: leaked-in-secretlist\n"
+                "    data:\n"
+                "      token: c2VjcmV0\n",
+            ),
+            (
+                "secret-list-implicit-kind.yaml",
+                "apiVersion: v1\n"
+                "kind: SecretList\n"
+                "items:\n"
+                "  - metadata:\n"
+                "      name: implicit-secret\n"
+                "    stringData:\n"
+                "      token: super-secret\n",
+            ),
+            (
+                "sops-list-unencrypted-secret.enc.yaml",
+                "apiVersion: v1\n"
+                "kind: List\n"
+                "items:\n"
+                "  - apiVersion: v1\n"
+                "    kind: Secret\n"
+                "    metadata:\n"
+                "      name: partial-list-secret\n"
+                "    stringData:\n"
+                "      token: plaintext-oops\n"
+                "sops:\n"
+                "  version: 3.13.1\n",
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, content in cases:
+                with self.subTest(case=name):
+                    fixture = Path(tmp) / name
+                    fixture.write_text(content, encoding="utf-8")
+                    result = _run_guardrail(fixture)
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(name, result.stderr + result.stdout)
+
+            clean_list = Path(tmp) / "clean-list.yaml"
+            clean_list.write_text(
+                "apiVersion: v1\n"
+                "kind: List\n"
+                "items:\n"
+                "  - apiVersion: v1\n"
+                "    kind: ConfigMap\n"
+                "    metadata:\n"
+                "      name: cm\n",
+                encoding="utf-8",
+            )
+            result = _run_guardrail(clean_list)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+            encrypted_list = Path(tmp) / "encrypted-list.enc.yaml"
+            encrypted_list.write_text(
+                "apiVersion: v1\n"
+                "kind: List\n"
+                "items:\n"
+                "  - apiVersion: v1\n"
+                "    kind: Secret\n"
+                "    metadata:\n"
+                "      name: ok\n"
+                "    stringData:\n"
+                "      token: ENC[AES256_GCM,data:abc,iv:def,tag:ghi,type:str]\n"
+                "sops:\n"
+                "  version: 3.13.1\n",
+                encoding="utf-8",
+            )
+            result = _run_guardrail(encrypted_list)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_rejects_kustomize_secret_generator(self) -> None:
+        cases = (
+            (
+                "kustomization.yaml",
+                "apiVersion: kustomize.config.k8s.io/v1beta1\n"
+                "kind: Kustomization\n"
+                "secretGenerator:\n"
+                "  - name: leaked-secret\n"
+                "    literals:\n"
+                "      - token=super-secret\n",
+            ),
+            (
+                "Kustomization",
+                "resources:\n"
+                "  - deployment.yaml\n"
+                "secretGenerator:\n"
+                "  - name: leaked-secret\n"
+                "    envs:\n"
+                "      - secret.env\n",
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, content in cases:
+                with self.subTest(case=name):
+                    fixture = Path(tmp) / name
+                    fixture.write_text(content, encoding="utf-8")
+                    result = _run_guardrail(fixture)
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("secretGenerator", result.stderr + result.stdout)
+
+            # Default directory discovery (no file arguments) must also scan capital-K Kustomization
+            kustomization = Path(tmp) / "Kustomization"
+            result = _run_script(GUARDRAIL_SCRIPT, cwd=Path(tmp))
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(kustomization.name, result.stderr + result.stdout)
+
+    def test_fails_closed_on_malformed_yaml(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            broken = Path(tmp) / "broken.yaml"
+            broken.write_text(
+                "apiVersion: v1\nkind: Secret\ndata: [unterminated\n",
+                encoding="utf-8",
+            )
+            result = _run_guardrail(broken)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("broken.yaml", result.stderr + result.stdout)
+
+    def test_inspects_each_file_in_single_yq_invocation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixture = root / "valid.enc.yaml"
+            fixture.write_text(
+                "apiVersion: v1\n"
+                "kind: Secret\n"
+                "metadata:\n"
+                "  name: valid\n"
+                "stringData:\n"
+                "  token: ENC[AES256_GCM,data:abc,iv:def,tag:ghi,type:str]\n"
+                "sops:\n"
+                "  version: 3.13.1\n",
+                encoding="utf-8",
+            )
+            log_file = root / "yq-calls.log"
+            real_yq = subprocess.run(
+                ["which", "yq"],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            stub_bin = root / "bin"
+            stub_bin.mkdir()
+            stub_yq = stub_bin / "yq"
+            stub_yq.write_text(
+                "#!/usr/bin/env bash\n"
+                f"printf 'call\\n' >> {shlex.quote(str(log_file))}\n"
+                f"exec {shlex.quote(real_yq)} \"$@\"\n",
+                encoding="utf-8",
+            )
+            stub_yq.chmod(0o755)
+            env = os.environ.copy()
+            env["PATH"] = f"{stub_bin}:{env['PATH']}"
+
+            result = _run_script(GUARDRAIL_SCRIPT, fixture, env=env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            calls = log_file.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                len(calls),
+                1,
+                f"expected 1 yq call per file, got {len(calls)}",
+            )
+
+    def test_sops_config_scopes_encrypted_regex_to_cluster_secrets(self) -> None:
+        sops_cfg = yaml.safe_load((REPO_ROOT / ".sops.yaml").read_text(encoding="utf-8"))
+        rules = sops_cfg["creation_rules"]
+        self.assertGreaterEqual(len(rules), 2, "expected cluster-secrets rule plus catch-all rule")
+
+        cluster_rule = rules[0]
+        self.assertIn("path_regex", cluster_rule)
+        self.assertEqual(cluster_rule.get("encrypted_regex"), "^(data|stringData)$")
+        cluster_re = re.compile(cluster_rule["path_regex"])
+        self.assertIsNotNone(cluster_re.search("clusters/my-cluster/secrets/app.enc.yaml"))
+        self.assertIsNotNone(cluster_re.search("clusters/my-cluster/secrets/app.enc.yml"))
+        self.assertIsNone(cluster_re.search("clusters/my-cluster/other/values.enc.yaml"))
+        self.assertIsNone(cluster_re.search("docs/secret.enc.yaml"))
+
+        catch_all = rules[-1]
+        self.assertNotIn(
+            "encrypted_regex",
+            catch_all,
+            "catch-all SOPS rule must encrypt all values, not just data/stringData",
+        )
+        self.assertNotIn("unencrypted_regex", catch_all)
+        self.assertEqual(catch_all.get("age"), cluster_rule.get("age"))
+        if "path_regex" in catch_all:
+            catch_all_re = re.compile(catch_all["path_regex"])
+            self.assertIsNotNone(catch_all_re.search("clusters/my-cluster/other/values.enc.yaml"))
+            self.assertIsNotNone(catch_all_re.search("docs/secret.enc.yml"))
+
     def test_real_repository_passes_guardrail(self) -> None:
         result = _run_guardrail()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -812,6 +1041,15 @@ class SharedValidatorTests(unittest.TestCase):
         self.assertTrue(
             matches("observability-manifests", "utils/verify_observability.py"),
             "observability-manifests should trigger on utils/verify_observability.py",
+        )
+
+        self.assertTrue(
+            matches("secret-guardrails", "clusters/my-cluster/Kustomization"),
+            "secret-guardrails should trigger on capital-K Kustomization files",
+        )
+        self.assertTrue(
+            matches("secret-guardrails", "clusters/my-cluster/secrets/app.enc.yaml"),
+            "secret-guardrails should trigger on encrypted secret manifests",
         )
 
         for path in (
