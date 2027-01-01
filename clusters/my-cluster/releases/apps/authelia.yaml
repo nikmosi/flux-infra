@@ -107,11 +107,6 @@ spec:
           items:
             - key: password
               path: password
-        authelia-users-external:
-          path: users
-          items:
-            - key: users_database.yml
-              path: users_database.yml
         authelia-core:
           path: authelia-core
         authelia-reset-password:
@@ -478,29 +473,6 @@ spec:
               require_pkce: false
               token_endpoint_auth_method: client_secret_basic
 
-            - client_id: 9GaHg9eweQN8edJ1J4Ox205V5EkktTM907jGjzrb
-              client_name: Vikunja
-              client_secret:
-                path: /secrets/authelia-oidc/vikunja-client-secret
-              public: false
-              authorization_policy: two_factor
-              consent_mode: implicit
-              claims_policy: default
-              redirect_uris:
-                - https://vikunja.xinfra.ru/auth/openid/authelia
-                - https://vikunja.xinfra.ru/auth/openid/authentik
-              scopes:
-                - openid
-                - profile
-                - email
-                - groups
-              response_types:
-                - code
-              grant_types:
-                - authorization_code
-              require_pkce: false
-              token_endpoint_auth_method: client_secret_basic
-
             - client_id: GF5EXFDkYc1wzKOVEZXI4LHAOevsPz7J7g1ag95Y
               client_name: Vaultwarden
               client_secret:
@@ -546,31 +518,6 @@ spec:
                 - authorization_code
               require_pkce: false
               token_endpoint_auth_method: client_secret_basic
-
-            - client_id: zipline
-              client_name: Zipline
-              client_secret:
-                path: /secrets/authelia-oidc/zipline-client-secret
-              public: false
-              authorization_policy: two_factor
-              consent_mode: implicit
-              claims_policy: default
-              redirect_uris:
-                - https://zipline.xinfra.ru/api/auth/oauth/oidc
-              scopes:
-                - openid
-                - profile
-                - email
-                - offline_access
-              response_types:
-                - code
-              grant_types:
-                - authorization_code
-                - refresh_token
-              require_pkce: false
-              access_token_signed_response_alg: none
-              userinfo_signed_response_alg: none
-              token_endpoint_auth_method: client_secret_post
 
             - client_id: homebox
               client_name: Homebox
