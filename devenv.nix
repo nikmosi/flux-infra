@@ -80,7 +80,7 @@ in
       enable = true;
       name = "Observability manifests";
       entry = "validate-observability";
-      files = "^(clusters/my-cluster/releases/apps/.*\\.ya?ml|utils/verify_observability\\.py)$";
+      files = "^(clusters/(.*\\.ya?ml|(.*/)?Kustomization)|utils/verify_observability\\.py)$";
       excludes = [ "^.*\\.enc\\.ya?ml$" ];
       pass_filenames = false;
     };
@@ -105,7 +105,8 @@ in
       enable = true;
       name = "Kustomize build validation";
       entry = "validate-kustomize";
-      files = "^clusters/.*/(kustomization\\.ya?ml|(patches|mcp)/.*\\.ya?ml)$";
+      files = "^clusters/(.*\\.ya?ml|(.*/)?Kustomization)$";
+      excludes = [ "^.*\\.enc\\.ya?ml$" ];
       pass_filenames = false;
     };
 
@@ -153,42 +154,8 @@ in
     validate-flux.exec = ''
       set -euo pipefail
       cd "$DEVENV_ROOT"
-
-      # 1. Build and validate Flux Kustomizations (flux build kustomization equivalent)
-      flux_kustomizations=0
-      while IFS= read -r -d "" file; do
-        kind=$(yq eval '.kind // ""' "$file")
-        api=$(yq eval '.apiVersion // ""' "$file")
-        if [[ "$kind" == Kustomization && "$api" == kustomize.toolkit.fluxcd.io/* ]]; then
-          path=$(yq eval '.spec.path // ""' "$file")
-          if [[ -n "$path" ]]; then
-            full_path="$DEVENV_ROOT/$path"
-            if [[ -d "$full_path" ]]; then
-              if [[ -f "$full_path/kustomization.yaml" || -f "$full_path/kustomization.yml" || -f "$full_path/Kustomization" ]]; then
-                echo "==> flux build kustomization: $path"
-                kustomize build "$full_path" | validate-rendered
-                flux_kustomizations=$((flux_kustomizations + 1))
-              else
-                echo "==> flux build kustomization: $path (skipped, no kustomization file)"
-              fi
-            fi
-          fi
-        fi
-      done < <(
-        grep -rlZ 'kustomize\.toolkit\.fluxcd\.io' clusters --include='*.yaml' --include='*.yml' || true
-      )
-      echo "Validated $flux_kustomizations Flux Kustomization(s)."
-
-      # 2. Validate individual Flux CRD files
-      mapfile -d "" -t files < <(
-        grep -rlZ \
-          -E '^(apiVersion: (source|kustomize|helm|notification|image)\.toolkit\.fluxcd\.io/|kind: (GitRepository|OCIRepository|Bucket|Kustomization|HelmRelease|Alert|Provider|Receiver|ImageRepository|ImagePolicy|ImageUpdateAutomation)$)' \
-          clusters --include='*.yaml' --include='*.yml' || true
-      )
-
-      if (( ''${#files[@]} > 0 )); then
-        validate-kubernetes "''${files[@]}"
-      fi
+      export CRD_SCHEMA_LOCATION='${crdSchemaLocation}'
+      exec "$DEVENV_ROOT/scripts/validate-flux.sh" "$@"
     '';
 
     scan-iac.exec = ''
@@ -214,6 +181,7 @@ in
 
     validate-utils.exec = ''
       set -euo pipefail
+      unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX
       cd "$DEVENV_ROOT"
 
       uv run --project utils ruff check utils/

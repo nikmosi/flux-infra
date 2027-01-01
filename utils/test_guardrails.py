@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GUARDRAIL_SCRIPT = REPO_ROOT / "scripts" / "check-secret-guardrails.sh"
@@ -15,6 +18,8 @@ VALIDATE_RENDERED_SCRIPT = REPO_ROOT / "scripts" / "validate-rendered.sh"
 VALIDATE_KUBERNETES_SCRIPT = REPO_ROOT / "scripts" / "validate-kubernetes.sh"
 VALIDATE_KUSTOMIZE_SCRIPT = REPO_ROOT / "scripts" / "validate-kustomize.sh"
 TRUFFLEHOG_PRE_PUSH_SCRIPT = REPO_ROOT / "scripts" / "run-trufflehog-pre-push.sh"
+VALIDATE_FLUX_SCRIPT = REPO_ROOT / "scripts" / "validate-flux.sh"
+PRE_COMMIT_CONFIG = REPO_ROOT / ".pre-commit-config.yaml"
 
 
 def _run_script(
@@ -166,6 +171,21 @@ class SharedValidatorTests(unittest.TestCase):
             result = _run_script(VALIDATE_RENDERED_SCRIPT, manifest, env=env)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_validate_rendered_accepts_multiple_files_without_leading_separator(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            first = Path(tmp) / "first.yaml"
+            second = Path(tmp) / "second.yaml"
+            first.write_text(
+                "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: first",
+                encoding="utf-8",
+            )
+            second.write_text(
+                "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: second\n",
+                encoding="utf-8",
+            )
+            result = _run_script(VALIDATE_RENDERED_SCRIPT, first, second)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_validate_rendered_rejects_invalid_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             manifest = Path(tmp) / "bad.yaml"
@@ -220,6 +240,150 @@ class SharedValidatorTests(unittest.TestCase):
             )
             result = _run_script(VALIDATE_KUSTOMIZE_SCRIPT, cwd=root)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_validate_flux_discovers_multi_document_stages_and_skips_external_source(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            infra = root / "clusters/demo/infra"
+            infra.mkdir(parents=True)
+            (infra / "cm.yaml").write_text(
+                "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: infra\n",
+                encoding="utf-8",
+            )
+            (infra / "kustomization.yaml").write_text(
+                "apiVersion: kustomize.config.k8s.io/v1beta1\n"
+                "kind: Kustomization\n"
+                "resources:\n"
+                "  - cm.yaml\n",
+                encoding="utf-8",
+            )
+
+            sources = root / "clusters/demo/sources"
+            sources.mkdir(parents=True)
+            (sources / "cm.yaml").write_text(
+                "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: source-cm\n",
+                encoding="utf-8",
+            )
+
+            stages_dir = root / "clusters/demo/kustomizations"
+            stages_dir.mkdir(parents=True)
+            (stages_dir / "stages.yaml").write_text(
+                "---\n"
+                "apiVersion: kustomize.toolkit.fluxcd.io/v1\n"
+                "kind: Kustomization\n"
+                "metadata:\n"
+                "  name: infra\n"
+                "  namespace: flux-system\n"
+                "spec:\n"
+                "  interval: 10m\n"
+                "  path: ./clusters/demo/infra\n"
+                "  prune: true\n"
+                "  sourceRef:\n"
+                "    kind: GitRepository\n"
+                "    name: flux-system\n"
+                "---\n"
+                "apiVersion: kustomize.toolkit.fluxcd.io/v1\n"
+                "kind: Kustomization\n"
+                "metadata:\n"
+                "  name: sources\n"
+                "  namespace: flux-system\n"
+                "spec:\n"
+                "  interval: 10m\n"
+                "  path: ./clusters/demo/sources\n"
+                "  prune: true\n"
+                "  sourceRef:\n"
+                "    kind: GitRepository\n"
+                "    name: flux-system\n"
+                "---\n"
+                "apiVersion: kustomize.toolkit.fluxcd.io/v1\n"
+                "kind: Kustomization\n"
+                "metadata:\n"
+                "  name: external-repo\n"
+                "  namespace: flux-system\n"
+                "spec:\n"
+                "  interval: 10m\n"
+                "  path: ./clusters/demo/missing-in-this-repo\n"
+                "  prune: true\n"
+                "  sourceRef:\n"
+                "    kind: GitRepository\n"
+                "    name: flux-private\n",
+                encoding="utf-8",
+            )
+
+            result = _run_script(VALIDATE_FLUX_SCRIPT, cwd=root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("Validated 2 Flux Kustomization(s).", result.stdout)
+
+    def test_validate_flux_fails_when_declared_path_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stages_dir = root / "clusters/demo/kustomizations"
+            stages_dir.mkdir(parents=True)
+            (stages_dir / "stages.yaml").write_text(
+                "apiVersion: kustomize.toolkit.fluxcd.io/v1\n"
+                "kind: Kustomization\n"
+                "metadata:\n"
+                "  name: broken-stage\n"
+                "  namespace: flux-system\n"
+                "spec:\n"
+                "  interval: 10m\n"
+                "  path: ./clusters/demo/does-not-exist\n"
+                "  prune: true\n"
+                "  sourceRef:\n"
+                "    kind: GitRepository\n"
+                "    name: flux-system\n",
+                encoding="utf-8",
+            )
+            result = _run_script(VALIDATE_FLUX_SCRIPT, cwd=root)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("missing path", result.stderr)
+
+    def test_pre_commit_hooks_cover_cluster_manifests_and_capital_k_kustomization(
+        self,
+    ) -> None:
+        if not PRE_COMMIT_CONFIG.exists():
+            self.skipTest(".pre-commit-config.yaml not generated outside devenv shell")
+        config = yaml.safe_load(PRE_COMMIT_CONFIG.read_text(encoding="utf-8"))
+        hooks = {
+            hook["id"]: hook
+            for repo in config["repos"]
+            for hook in repo["hooks"]
+        }
+
+        def matches(hook_id: str, path: str) -> bool:
+            hook = hooks[hook_id]
+            return bool(re.search(hook["files"], path)) and not bool(
+                re.search(hook["exclude"], path)
+            )
+
+        for hook_id in ("kustomize-build", "observability-manifests"):
+            self.assertTrue(
+                matches(hook_id, "clusters/my-cluster/infrastructure/cilium/helm.yaml"),
+                f"{hook_id} should trigger on non-encrypted cluster manifests",
+            )
+            self.assertTrue(
+                matches(hook_id, "clusters/my-cluster/releases/apps/app.yml"),
+                f"{hook_id} should trigger on .yml cluster manifests",
+            )
+            self.assertTrue(
+                matches(hook_id, "clusters/my-cluster/Kustomization"),
+                f"{hook_id} should trigger on capital-K Kustomization files",
+            )
+            self.assertFalse(
+                matches(hook_id, "clusters/my-cluster/secrets/app.enc.yaml"),
+                f"{hook_id} must exclude SOPS-encrypted manifests",
+            )
+            self.assertFalse(
+                matches(hook_id, "clusters/my-cluster/secrets/app.enc.yml"),
+                f"{hook_id} must exclude .enc.yml manifests",
+            )
+
+        self.assertTrue(
+            matches("observability-manifests", "utils/verify_observability.py"),
+            "observability-manifests should trigger on utils/verify_observability.py",
+        )
 
 
 class TruffleHogPrePushTests(unittest.TestCase):

@@ -8,7 +8,10 @@ tmp="$(mktemp --suffix=.yaml)"
 trap 'rm -f "$tmp"' EXIT
 
 if (( $# > 0 )); then
-  cat "$@" > "$tmp"
+  for file in "$@"; do
+    cat "$file" >> "$tmp"
+    printf '\n---\n' >> "$tmp"
+  done
 else
   cat > "$tmp"
 fi
