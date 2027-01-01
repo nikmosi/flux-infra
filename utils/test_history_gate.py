@@ -172,6 +172,41 @@ class HistoryGateTests(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("forbidden-path", res.stdout + res.stderr)
 
+    def test_scans_all_repeated_repo_flags(self) -> None:
+        (self.repo / "leaked.yaml").write_text(
+            "apiVersion: v1\nkind: Secret\nmetadata:\n  name: bad\nstringData:\n  k: v\n",
+            encoding="utf-8",
+        )
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "feat: leak")
+
+        clean_repo = Path(self._tmp.name) / "clean-repo"
+        clean_repo.mkdir()
+        _git(clean_repo, "init", "-b", "main")
+        _git(clean_repo, "config", "user.name", "Test User")
+        _git(clean_repo, "config", "user.email", "test@example.com")
+        (clean_repo / "README.md").write_text("ok\n", encoding="utf-8")
+        _git(clean_repo, "add", ".")
+        _git(clean_repo, "commit", "-m", "docs: clean")
+
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(GATE_SCRIPT),
+                "--repo",
+                str(self.repo),
+                "--repo",
+                str(clean_repo),
+                "--skip-trufflehog",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn(f"FAIL: 1 history gate finding(s) in {self.repo}", res.stderr)
+        self.assertIn(f"PASS: 0 history gate findings in {clean_repo}", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -31,6 +31,9 @@ in
     pkgs.nodejs
   ];
 
+  # Decouple devenv:enterTest from devenv:enterShell so `devenv shell` does not run devenv:git-hooks:run on every entry
+  tasks."devenv:enterTest".after = pkgs.lib.mkForce [ "devenv:git-hooks:run" ];
+
   git-hooks.hooks = {
     # core hygiene
     check-added-large-files.enable = true;

@@ -4,7 +4,7 @@ Issues, specs, and pull requests for this repo live on GitHub at `https://github
 
 Use the `gh` CLI (`gh -R nikmosi/flux-infra ...`, or bare `gh ...` inside this repo where `origin` points to `git@github.com:nikmosi/flux-infra.git`) for all operations.
 
-> **Scope note:** Non-critical application repositories (`forgejo-describer`, `qinping-air-monitor`, `twitch-sub-bot`, `gloria`) remain hosted on in-cluster Forgejo (`https://git.xinfra.ru`, via `forgejo_mcp`). Historical `flux-infra` issues/PRs live in the read-only `nikmosi/flux-infra-archive` repo on Forgejo. Do **not** push `flux-infra` changes or open `flux-infra` PRs against in-cluster Forgejo (see `docs/adr/0003-github-primary-gitops-source.md`).
+> **Scope note:** Non-critical application repositories (`forgejo-describer`, `qinping-air-monitor`, `twitch-sub-bot`, `gloria`) remain hosted on in-cluster Forgejo (`https://git.xinfra.ru`, via `forgejo_mcp`; for endpoints not in `forgejo_mcp` such as `mirror-sync`, use `tea api ...`). Historical `flux-infra` issues/PRs live in the read-only `nikmosi/flux-infra-archive` repo on Forgejo. Do **not** push `flux-infra` changes or open `flux-infra` PRs against in-cluster Forgejo (see `docs/adr/0003-github-primary-gitops-source.md`).
 
 ## Conventions
 

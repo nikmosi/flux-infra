@@ -314,7 +314,14 @@ def scan_repository(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Pre-Publish History Gate")
-    parser.add_argument("--repo", required=True, type=Path, help="Path to Git repository")
+    parser.add_argument(
+        "--repo",
+        action="append",
+        required=True,
+        type=Path,
+        dest="repos",
+        help="Path to Git repository (repeatable)",
+    )
     parser.add_argument("--config", type=Path, default=None, help="JSON config of forbidden rules")
     parser.add_argument(
         "--skip-trufflehog",
@@ -324,14 +331,17 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     config = _load_config(args.config)
-    findings = scan_repository(args.repo, config, skip_trufflehog=args.skip_trufflehog)
-    if findings:
-        for f in findings:
-            print(f"[{f.category}] {f.location}: {f.detail}", file=sys.stderr)
-        print(f"FAIL: {len(findings)} history gate finding(s) in {args.repo}", file=sys.stderr)
-        return 1
-    print(f"PASS: 0 history gate findings in {args.repo}")
-    return 0
+    exit_code = 0
+    for repo in args.repos:
+        findings = scan_repository(repo, config, skip_trufflehog=args.skip_trufflehog)
+        if findings:
+            for f in findings:
+                print(f"[{f.category}] {f.location}: {f.detail}", file=sys.stderr)
+            print(f"FAIL: {len(findings)} history gate finding(s) in {repo}", file=sys.stderr)
+            exit_code = 1
+        else:
+            print(f"PASS: 0 history gate findings in {repo}")
+    return exit_code
 
 
 if __name__ == "__main__":
