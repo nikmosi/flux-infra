@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    name: Secrets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check secret guardrails
+        run: ./scripts/check-secret-guardrails.sh
+
+      - name: TruffleHog secret scan
+        uses: trufflesecurity/trufflehog@main
+        with:
+          extra_args: --results=verified,unknown,unverified
+
+  validate:
+    name: Validate
+    runs-on: ubuntu-latest
+    env:
+      KUBECONFORM_VERSION: v0.8.0
+      KUSTOMIZE_VERSION: v5.8.3
+      NIXFMT_VERSION: v1.5.0
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Install validation tools
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+          uv tool install yamllint
+          uv tool install kubernetes-validate
+
+          curl -fsSL "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
+            | tar -xz -C "$HOME/.local/bin" kubeconform
+
+          curl -fsSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_amd64.tar.gz" \
+            | tar -xz -C "$HOME/.local/bin" kustomize
+
+          curl -fsSL -o "$HOME/.local/bin/nixfmt" \
+            "https://github.com/NixOS/nixfmt/releases/download/${NIXFMT_VERSION}/nixfmt"
+          chmod +x "$HOME/.local/bin/nixfmt"
+
+      - name: Lint YAML
+        run: |
+          set -euo pipefail
+          mapfile -d "" -t files < <(
+            git ls-files -z '*.yaml' '*.yml' | grep -zvE '\.enc\.ya?ml$' || true
+          )
+          if (( ${#files[@]} > 0 )); then
+            yamllint --strict -c .yamllint "${files[@]}"
+          fi
+
+      - name: Check Nix formatting
+        run: |
+          set -euo pipefail
+          mapfile -d "" -t files < <(git ls-files -z '*.nix')
+          if (( ${#files[@]} > 0 )); then
+            nixfmt --check "${files[@]}"
+          fi
+
+      - name: Validate Kubernetes manifests
+        run: ./scripts/validate-kubernetes.sh
+
+      - name: Validate Kustomize overlays
+        run: ./scripts/validate-kustomize.sh
+
+      - name: Validate observability manifests
+        run: uv run --project utils python3 utils/verify_observability.py
+
+      - name: Run Forgejo showcase JS tests
+        run: node --test utils/test_forgejo_showcase.mjs
+
+      - name: Validate Python utils
+        run: |
+          set -euo pipefail
+          uv run --project utils ruff check utils/
+          uv run --project utils mypy utils/
+          uv run --project utils python3 -m unittest discover -s utils -p 'test_*.py'

@@ -36,6 +36,16 @@
     trim-trailing-whitespace.enable = true;
     detect-private-keys.enable = true;
 
+    # Secret guardrails (plaintext kind: Secret & unencrypted SOPS annotations)
+    secret-guardrails = {
+      enable = true;
+      name = "Secret guardrails";
+      entry = "scripts/check-secret-guardrails.sh";
+      files = "\\.ya?ml$";
+      excludes = [ "^.*/templates/" ];
+      pass_filenames = true;
+    };
+
     # Nix
     nixfmt.enable = true;
 
@@ -116,87 +126,22 @@
 
     validate-rendered.exec = ''
       set -euo pipefail
-
-      tmp="$(mktemp --suffix=.yaml)"
-      trap 'rm -f "$tmp"' EXIT
-
-      if (( $# > 0 )); then
-        cat "$@" > "$tmp"
-      else
-        cat > "$tmp"
-      fi
-
-      kubernetes-validate --strict --quiet "$tmp"
-
-      kubeconform \
-        -strict \
-        -summary \
-        -ignore-missing-schemas \
-        -schema-location '${inputs.crd-schemas}/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
-        "$tmp"
+      export CRD_SCHEMA_LOCATION='${inputs.crd-schemas}/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+      exec "$DEVENV_ROOT/scripts/validate-rendered.sh" "$@"
     '';
 
     validate-kubernetes.exec = ''
       set -euo pipefail
       cd "$DEVENV_ROOT"
-
-      tmp="$(mktemp)"
-      trap 'rm -f "$tmp"' EXIT
-
-      if (( $# > 0 )); then
-        files=("$@")
-      else
-        mapfile -d "" -t files < <(
-          find clusters -type f \( -name '*.yaml' -o -name '*.yml' \) \
-            ! -path '*/templates/*' \
-            ! -path '*/patches/*' \
-            ! -name '*.enc.yaml' ! -name '*.enc.yml' -print0 | sort -z
-        )
-      fi
-
-      resources=0
-      for file in "''${files[@]}"; do
-        [[ -f "$file" ]] || continue
-        [[ "$file" == */templates/* || "$file" == */patches/* ]] && continue
-
-        rendered="$(yq eval-all \
-          'select(tag == "!!map" and has("apiVersion") and has("kind"))' \
-          "$file")"
-
-        if [[ -n "$rendered" ]]; then
-          printf '%s\n---\n' "$rendered" >> "$tmp"
-          resources=$((resources + 1))
-        fi
-      done
-
-      if (( resources == 0 )); then
-        echo "No plain Kubernetes manifests to validate."
-        exit 0
-      fi
-
-      validate-rendered "$tmp"
+      export CRD_SCHEMA_LOCATION='${inputs.crd-schemas}/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+      exec "$DEVENV_ROOT/scripts/validate-kubernetes.sh" "$@"
     '';
 
     validate-kustomize.exec = ''
       set -euo pipefail
       cd "$DEVENV_ROOT"
-
-      mapfile -d "" -t files < <(
-        find clusters -type f \
-          \( -name kustomization.yaml -o -name kustomization.yml -o -name Kustomization \) \
-          -print0 | sort -z
-      )
-
-      if (( ''${#files[@]} == 0 )); then
-        echo "No Kustomize overlays to validate."
-        exit 0
-      fi
-
-      for file in "''${files[@]}"; do
-        directory="$(dirname "$file")"
-        echo "==> kustomize build $directory"
-        kustomize build "$directory" | validate-rendered
-      done
+      export CRD_SCHEMA_LOCATION='${inputs.crd-schemas}/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+      exec "$DEVENV_ROOT/scripts/validate-kustomize.sh" "$@"
     '';
 
     validate-flux.exec = ''
