@@ -267,6 +267,156 @@ class VerifyObservabilityTests(unittest.TestCase):
             self.assertTrue(any("legacy 'robustness=' label" in e for e in errors), errors)
             self.assertTrue(any('state="healthy"' in e for e in errors), errors)
 
+    def test_catches_null_templating_and_null_templating_list(self) -> None:
+        for case_name, templating_value in (
+            ("null_templating", None),
+            ("null_templating_list", {"list": None}),
+        ):
+            with self.subTest(case=case_name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                generic_dashboard: dict[str, Any] = {
+                    "title": "Generic",
+                    "templating": templating_value,
+                    "panels": [
+                        {
+                            "id": 1,
+                            "type": "stat",
+                            "title": "A",
+                            "gridPos": {"x": 0, "y": 0, "w": 12, "h": 4},
+                        }
+                    ],
+                }
+                longhorn_dashboard: dict[str, Any] = {
+                    "title": "Longhorn",
+                    "graphTooltip": 1,
+                    "refresh": "30s",
+                    "templating": templating_value,
+                    "panels": [],
+                }
+                _write_yaml(
+                    root / "clusters/apps/generic.yaml",
+                    _valid_dashboard_cm("generic-dashboard", dashboard=generic_dashboard),
+                )
+                _write_yaml(
+                    root / "clusters/apps/longhorn.yaml",
+                    _valid_dashboard_cm(
+                        "longhorn-grafana-dashboard",
+                        dashboard=longhorn_dashboard,
+                        filename="longhorn.json",
+                    ),
+                )
+                _write_yaml(root / "clusters/apps/alerts.yaml", _valid_prometheus_rule())
+
+                errors = verify_observability(root)
+                self.assertTrue(
+                    any("generic-dashboard" in e and "templating" in e for e in errors),
+                    errors,
+                )
+                self.assertTrue(
+                    any("longhorn-grafana-dashboard" in e and "templating" in e for e in errors),
+                    errors,
+                )
+
+    def test_catches_unmapped_longhorn_volume_inventory_state_queries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            panels = [
+                {
+                    "id": 1,
+                    "type": "stat",
+                    "title": "Healthy Volumes",
+                    "gridPos": {"x": 0, "y": 1, "w": 3, "h": 3},
+                    "targets": [
+                        {"expr": 'count(longhorn_volume_robustness{state="healthy"} == 1)'}
+                    ],
+                },
+                {
+                    "id": 2,
+                    "type": "stat",
+                    "title": "Degraded Volumes",
+                    "gridPos": {"x": 3, "y": 1, "w": 3, "h": 3},
+                    "targets": [
+                        {"expr": 'count(longhorn_volume_robustness{state="degraded"} == 1)'}
+                    ],
+                },
+                {
+                    "id": 3,
+                    "type": "stat",
+                    "title": "Fault Volumes",
+                    "gridPos": {"x": 6, "y": 1, "w": 3, "h": 3},
+                    "targets": [
+                        {"expr": 'count(longhorn_volume_robustness{state="faulted"} == 1)'}
+                    ],
+                },
+                {
+                    "id": 4,
+                    "type": "table",
+                    "title": "Volume Inventory & Capacity",
+                    "gridPos": {"x": 0, "y": 5, "w": 24, "h": 8},
+                    "targets": [
+                        {
+                            "refId": "robustness",
+                            "expr": "max by (pvc_namespace, pvc, volume) "
+                            "(longhorn_volume_robustness{pvc_namespace=~\"$namespace\"})",
+                        },
+                        {
+                            "refId": "state",
+                            "expr": "max by (pvc_namespace, pvc, volume) "
+                            "(longhorn_volume_state{pvc_namespace=~\"$namespace\"})",
+                        },
+                        {"expr": "longhorn_node_storage_capacity_bytes"},
+                        {"expr": "longhorn_node_storage_usage_bytes"},
+                        {"expr": "longhorn_volume_read_throughput"},
+                        {"expr": "longhorn_volume_read_iops"},
+                        {"expr": "longhorn_volume_read_latency"},
+                        {"expr": "longhorn_volume_actual_size_bytes"},
+                        {"expr": "longhorn_volume_capacity_bytes"},
+                    ],
+                },
+            ]
+            dashboard = {
+                "title": "Longhorn",
+                "graphTooltip": 1,
+                "refresh": "30s",
+                "templating": {
+                    "list": [
+                        {"name": n}
+                        for n in (
+                            "datasource",
+                            "namespace",
+                            "pvc",
+                            "pv_name",
+                            "recurring_job",
+                            "stale_after",
+                        )
+                    ]
+                },
+                "panels": panels,
+            }
+            cm = _valid_dashboard_cm(
+                "longhorn-grafana-dashboard",
+                dashboard=dashboard,
+                filename="longhorn.json",
+            )
+            _write_yaml(root / "clusters/apps/longhorn-dashboard.yaml", cm)
+            _write_yaml(root / "clusters/apps/alerts.yaml", _valid_prometheus_rule())
+
+            errors = verify_observability(root)
+            self.assertTrue(
+                any(
+                    "Volume Inventory & Capacity" in e and "longhorn_volume_robustness" in e
+                    for e in errors
+                ),
+                errors,
+            )
+            self.assertTrue(
+                any(
+                    "Volume Inventory & Capacity" in e and "longhorn_volume_state" in e
+                    for e in errors
+                ),
+                errors,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

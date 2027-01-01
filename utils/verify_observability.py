@@ -30,6 +30,11 @@ LONGHORN_ROBUSTNESS_PANEL_STATES: dict[str, str] = {
     "Degraded Volumes": "degraded",
     "Fault Volumes": "faulted",
 }
+LONGHORN_INVENTORY_PANEL_TITLE = "Volume Inventory & Capacity"
+LONGHORN_INVENTORY_REQUIRED_STATES: dict[str, tuple[str, ...]] = {
+    "longhorn_volume_robustness": ("healthy", "degraded", "faulted"),
+    "longhorn_volume_state": ("attached", "detached"),
+}
 
 
 def _iter_manifest_files(repo_root: Path) -> list[Path]:
@@ -146,7 +151,9 @@ def _check_longhorn_dashboard(
     if dashboard.get("refresh") not in {"30s", "1m"}:
         errors.append(f"{label}: expected refresh in 30s/1m, got {dashboard.get('refresh')!r}")
 
-    templating = dashboard.get("templating", {}).get("list", [])
+    raw_templating = dashboard.get("templating")
+    raw_list = raw_templating.get("list") if isinstance(raw_templating, dict) else None
+    templating = raw_list if isinstance(raw_list, list) else []
     var_names = {v.get("name") for v in templating if isinstance(v, dict)}
     missing_vars = LONGHORN_REQUIRED_VARS - var_names
     if missing_vars:
@@ -179,6 +186,29 @@ def _check_longhorn_dashboard(
                 f"{label}: panel '{title}' must query longhorn_volume_robustness "
                 f'with state="{expected_state}" matching == 1'
             )
+
+    inventory_panels = [p for p in all_panels if p.get("title") == LONGHORN_INVENTORY_PANEL_TITLE]
+    if not inventory_panels:
+        errors.append(f"{label}: missing required panel '{LONGHORN_INVENTORY_PANEL_TITLE}'")
+    else:
+        for metric, required_states in LONGHORN_INVENTORY_REQUIRED_STATES.items():
+            metric_exprs = " ".join(
+                target["expr"]
+                for panel in inventory_panels
+                for target in (panel.get("targets") or [])
+                if isinstance(target, dict)
+                and isinstance(target.get("expr"), str)
+                and metric in target["expr"]
+            )
+            if (
+                not metric_exprs
+                or "== 1" not in metric_exprs
+                or any(f'state="{state}"' not in metric_exprs for state in required_states)
+            ):
+                errors.append(
+                    f"{label}: panel '{LONGHORN_INVENTORY_PANEL_TITLE}' must map {metric} "
+                    f"state labels ({', '.join(required_states)}) with == 1"
+                )
 
     for panel in top_panels:
         if panel.get("type") == "stat":
@@ -238,6 +268,18 @@ def _verify_dashboard_configmap(
             continue
         if not dashboard.get("title"):
             errors.append(f"{label}: dashboard JSON in {key!r} missing title")
+
+        if "templating" in dashboard:
+            raw_templating = dashboard["templating"]
+            if not isinstance(raw_templating, dict):
+                errors.append(
+                    f"{label}: dashboard JSON in {key!r} has invalid 'templating' (expected object)"
+                )
+            elif "list" in raw_templating and not isinstance(raw_templating["list"], list):
+                errors.append(
+                    f"{label}: dashboard JSON in {key!r} has invalid 'templating.list' "
+                    f"(expected list)"
+                )
 
         raw_panels = dashboard.get("panels")
         if not isinstance(raw_panels, list):
