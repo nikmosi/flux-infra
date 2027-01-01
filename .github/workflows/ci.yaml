@@ -27,6 +27,27 @@ jobs:
       - name: Check secret guardrails
         run: ./scripts/check-secret-guardrails.sh
 
+      - name: Check commit authors
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_BASE_REF: ${{ github.base_ref }}
+          GITHUB_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            range="origin/${GITHUB_BASE_REF}..HEAD"
+          elif [[ "${GITHUB_EVENT_NAME}" == "push" && -n "${GITHUB_BEFORE}" && "${GITHUB_BEFORE}" != "0000000000000000000000000000000000000000" ]]; then
+            range="${GITHUB_BEFORE}..HEAD"
+          else
+            range="HEAD~1..HEAD"
+          fi
+          bad="$(git log "$range" --format='%H %an <%ae>' | grep -iE '(^| )Test User |@example\.(com|org|net)>' || true)"
+          if [[ -n "$bad" ]]; then
+            echo "ERROR: placeholder commit author detected:" >&2
+            echo "$bad" >&2
+            exit 1
+          fi
+
       - name: TruffleHog secret scan
         uses: trufflesecurity/trufflehog@main
         with:
@@ -39,6 +60,7 @@ jobs:
       KUBECONFORM_VERSION: v0.8.0
       KUSTOMIZE_VERSION: v5.8.3
       NIXFMT_VERSION: v1.5.0
+      YQ_VERSION: v4.53.3
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -65,6 +87,10 @@ jobs:
             "https://github.com/NixOS/nixfmt/releases/download/${NIXFMT_VERSION}/nixfmt"
           chmod +x "$HOME/.local/bin/nixfmt"
 
+          curl -fsSL -o "$HOME/.local/bin/yq" \
+            "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+          chmod +x "$HOME/.local/bin/yq"
+
       - name: Lint YAML
         run: |
           set -euo pipefail
@@ -86,11 +112,17 @@ jobs:
             nixfmt --check "${files[@]}"
           fi
 
+      - name: Lint shell scripts
+        run: shellcheck scripts/*.sh
+
       - name: Validate Kubernetes manifests
         run: ./scripts/validate-kubernetes.sh
 
       - name: Validate Kustomize overlays
         run: ./scripts/validate-kustomize.sh
+
+      - name: Validate Flux Kustomizations
+        run: ./scripts/validate-flux.sh
 
       - name: Validate observability manifests
         run: uv run --project utils python3 utils/verify_observability.py

@@ -21,6 +21,7 @@ in
     pkgs.yq-go
     pkgs.fluxcd
     pkgs.nixfmt
+    pkgs.shellcheck
     pkgs.kind
     pkgs.k9s
     pkgs.age
@@ -54,6 +55,9 @@ in
 
     # Nix
     nixfmt.enable = true;
+
+    # Shell
+    shellcheck.enable = true;
 
     # YAML
     yamllint = {
@@ -97,7 +101,7 @@ in
       enable = true;
       name = "Python utils lint, typecheck & tests";
       entry = "validate-utils";
-      files = "^utils/(.*\\.py|pyproject\\.toml)$";
+      files = "^(utils/(.*\\.py|pyproject\\.toml)|scripts/.*\\.sh)$";
       pass_filenames = false;
     };
 
