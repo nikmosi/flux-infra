@@ -6,7 +6,12 @@ from __future__ import annotations
 import unittest
 from typing import Any
 
-from manifest_test_helpers import APPS_DIR, OPERATORS_DIR, load_doc
+from manifest_test_helpers import APPS_DIR, CLUSTER_ROOT, OPERATORS_DIR, load_doc
+
+GRAFANA_ADMIN_SECRET = CLUSTER_ROOT / "secrets" / "grafana-admin.enc.yaml"
+GRAFANA_ADMIN_SECRET_NAME = "grafana-admin"
+GRAFANA_ADMIN_USER_KEY = "admin-user"
+GRAFANA_ADMIN_PASSWORD_KEY = "admin-password"
 
 
 class ObservabilityHardeningTests(unittest.TestCase):
@@ -77,6 +82,43 @@ class ObservabilityHardeningTests(unittest.TestCase):
             admission_controller,
             "Disabled vpa.admissionController must not carry unused resources config",
         )
+
+    def test_grafana_uses_sops_encrypted_admin_secret(self) -> None:
+        self.assertTrue(GRAFANA_ADMIN_SECRET.exists(), f"missing {GRAFANA_ADMIN_SECRET}")
+        secret = load_doc(GRAFANA_ADMIN_SECRET, "Secret", GRAFANA_ADMIN_SECRET_NAME)
+        self.assertEqual(secret["metadata"]["namespace"], "monitoring")
+        self.assertEqual(secret.get("type"), "Opaque")
+        self.assertIn("sops", secret, "grafana-admin.enc.yaml must contain SOPS metadata")
+
+        entries: dict[str, Any] = {}
+        for field in ("data", "stringData"):
+            block = secret.get(field)
+            if isinstance(block, dict):
+                entries.update(block)
+
+        for key in (GRAFANA_ADMIN_USER_KEY, GRAFANA_ADMIN_PASSWORD_KEY):
+            self.assertIn(key, entries, f"grafana-admin.enc.yaml missing key {key!r}")
+            self.assertTrue(
+                str(entries[key]).startswith("ENC["),
+                f"grafana-admin.enc.yaml key {key!r} must be SOPS-encrypted",
+            )
+
+        hr = load_doc(
+            OPERATORS_DIR / "kube-prometheus-stack.yaml",
+            "HelmRelease",
+            "kube-prometheus-stack",
+        )
+        grafana: dict[str, Any] = hr["spec"]["values"]["grafana"]
+        self.assertEqual(
+            grafana.get("admin"),
+            {
+                "existingSecret": GRAFANA_ADMIN_SECRET_NAME,
+                "userKey": GRAFANA_ADMIN_USER_KEY,
+                "passwordKey": GRAFANA_ADMIN_PASSWORD_KEY,
+            },
+        )
+        self.assertNotIn("adminPassword", grafana)
+        self.assertNotIn("adminUser", grafana)
 
 
 if __name__ == "__main__":

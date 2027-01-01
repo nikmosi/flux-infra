@@ -129,7 +129,10 @@ spec:
       defaultDashboardsEnabled: true
       defaultDashboardsTimezone: Asia/Novosibirsk
 
-      adminUser: admin
+      admin:
+        existingSecret: grafana-admin
+        userKey: admin-user
+        passwordKey: admin-password
       image:
         pullPolicy: Always
       containerSecurityContext:
