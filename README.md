@@ -10,9 +10,10 @@ This repository is part of the **Public GitOps Contour** (alongside [apps-charts
 .
 ├── clusters/my-cluster/
 │   ├── flux-system/        # FluxInstance bootstrap manifest
-│   ├── infrastructure/     # Namespaces, Traefik, Cilium BGP, storage, cert-manager, RabbitMQ operators
+│   ├── infrastructure/     # Namespaces, Traefik, Traefik configs, Cilium BGP, storage, cert-manager, RabbitMQ operators
 │   ├── sources/            # HelmRepository, GitRepository, and ImageUpdateAutomation sources
 │   ├── releases/           # Core HelmReleases (cert-manager, reflector)
+│   │   ├── operators/      # Platform operators with CRDs (longhorn, kube-prometheus-stack, cnpg)
 │   │   └── apps/           # Application HelmReleases, IngressRoutes, alerts, dashboards, PVCs
 │   ├── kustomizations/     # Ordered Flux Kustomization stages (stages.yaml)
 │   └── secrets/            # SOPS-encrypted Kubernetes Secrets (*.enc.yaml)
@@ -27,11 +28,15 @@ This repository is part of the **Public GitOps Contour** (alongside [apps-charts
 
 Flux applies `clusters/my-cluster/kustomizations/stages.yaml` in dependency order:
 
-1. `infrastructure` and `sources` — cluster primitives, operators, and external Git/Helm sources
-2. `releases` and `secrets` — core platform releases and SOPS-decrypted cluster secrets
-3. `cert-manager-configs` and `rabbitmq-operators` — TLS issuers/certificates and messaging operators
-4. `apps` — application workloads with `postBuild` variable substitution from `cluster-settings` and SOPS-backed `cluster-secrets`
-5. `flux-private` — **Private Operational Overlay** reconciled from a private GitHub repository with SOPS decryption
+1. `sources` — external Git/Helm/OCI sources
+2. `infrastructure` (`dependsOn: sources`) — cluster primitives: Cilium, namespaces, storage, Traefik, Flux Operator
+3. `releases` and `secrets` — core platform releases and SOPS-decrypted cluster secrets
+4. `traefik-configs`, `cert-manager-configs`, and `rabbitmq-operators` — Traefik CRs, TLS issuers/certificates, and messaging operators
+5. `platform-operators` — Longhorn, kube-prometheus-stack, and CNPG (`releases/operators/`)
+6. `apps` (timeout `20m0s`) — application workloads with `postBuild` variable substitution from `cluster-settings` and SOPS-backed `cluster-secrets`
+7. `flux-private` — **Private Operational Overlay** reconciled from a private GitHub repository with SOPS decryption
+
+> **Cold bootstrap:** Cilium BGP custom resources ship in the same `infrastructure` stage as the Cilium HelmRelease, so the first reconcile may fail until Cilium CRDs exist. This transient error is expected; Flux retries automatically.
 
 ## Secrets & Validation
 

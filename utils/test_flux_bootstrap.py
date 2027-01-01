@@ -115,6 +115,15 @@ class FluxColdBootstrapTests(unittest.TestCase):
             f"infrastructure timeout {timeout_raw!r} must be at least 10m0s",
         )
 
+    def test_apps_timeout_allows_cold_bootstrap(self) -> None:
+        stages = _load_stages()
+        timeout_raw = str(stages["apps"]["spec"]["timeout"])
+        self.assertGreaterEqual(
+            _parse_go_duration_seconds(timeout_raw),
+            900,
+            f"apps timeout {timeout_raw!r} must be at least 15m0s",
+        )
+
     def test_traefik_helmrepository_available_before_infrastructure(self) -> None:
         stages = _load_stages()
         infra = stages["infrastructure"]

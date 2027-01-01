@@ -27,14 +27,14 @@ clusters/my-cluster/
 ## Порядок применения (depends_on)
 
 1. `sources` — каталог helm-repositories, git-repositories, image-automation
-2. `infrastructure` — cilium, namespaces, storageclasses, traefik HelmRelease, flux-operator (`dependsOn: sources`, `timeout: 10m0s`)
+2. `infrastructure` — cilium (BGP CR могут кратковременно падать при cold-bootstrap до появления CRD Cilium — Flux повторяет попытку), namespaces, storageclasses, traefik HelmRelease, flux-operator (`dependsOn: sources`, `timeout: 10m0s`)
 3. `releases` — cert-manager, reflector (`dependsOn: infrastructure, sources`)
 4. `secrets` — SOPS-зашифрованные секреты (`dependsOn: infrastructure`)
 5. `traefik-configs` — Traefik Middleware, TLSOption (`mtls-strict`) и IngressRoute для Flux Web UI (`dependsOn: infrastructure, secrets`)
 6. `cert-manager-configs` — ClusterIssuer и wildcard certificate (`dependsOn: releases, secrets`)
 7. `rabbitmq-operators` — операторы RabbitMQ (`dependsOn: releases`)
 8. `platform-operators` — платформенные операторы с CRD: `longhorn`, `kube-prometheus-stack`, `cnpg` (`dependsOn: sources, infrastructure, secrets, cert-manager-configs`, `timeout: 40m0s`)
-9. `apps` — HelmRelease приложений, CR операторов и pvcs (`dependsOn: secrets, traefik-configs, cert-manager-configs, rabbitmq-operators, platform-operators`)
+9. `apps` — HelmRelease приложений, CR операторов и pvcs (`dependsOn: secrets, traefik-configs, cert-manager-configs, rabbitmq-operators, platform-operators`, `timeout: 20m0s`)
 10. `flux-private` — приватный оверлей (`dependsOn: sources, apps`)
 
 ## Добавление нового HelmRelease
