@@ -17,7 +17,7 @@ APPS_DIR = CLUSTER_ROOT / "releases" / "apps"
 PRUNE_ANNOTATION = "kustomize.toolkit.fluxcd.io/prune"
 
 
-def _iter_apps_docs() -> list[tuple[Path, dict[str, Any]]]:
+def _load_apps_docs() -> list[tuple[Path, dict[str, Any]]]:
     results: list[tuple[Path, dict[str, Any]]] = []
     for path in sorted(APPS_DIR.rglob("*.yaml")):
         if path.name.endswith(".enc.yaml") or "patches" in path.parts or "templates" in path.parts:
@@ -29,33 +29,41 @@ def _iter_apps_docs() -> list[tuple[Path, dict[str, Any]]]:
 
 
 class StorageProtectionTests(unittest.TestCase):
-    def test_all_standalone_pvcs_disable_flux_pruning(self) -> None:
-        pvcs = [
-            (path, doc)
-            for path, doc in _iter_apps_docs()
-            if doc.get("kind") == "PersistentVolumeClaim"
-        ]
-        self.assertGreater(len(pvcs), 0, "expected standalone PersistentVolumeClaims in apps/")
-
+    def _assert_prune_disabled(
+        self,
+        docs: list[tuple[Path, dict[str, Any]]],
+        label: str,
+    ) -> None:
         missing: list[str] = []
-        for path, doc in pvcs:
+        for path, doc in docs:
             meta = doc.get("metadata") or {}
             annotations = meta.get("annotations") or {}
             if annotations.get(PRUNE_ANNOTATION) != "disabled":
                 rel = path.relative_to(REPO_ROOT)
-                missing.append(f"{rel}:{meta.get('namespace', 'default')}/{meta.get('name')}")
+                missing.append(
+                    f"{rel}:{doc.get('kind')}/{meta.get('namespace', 'default')}/{meta.get('name')}"
+                )
 
         self.assertEqual(
             missing,
             [],
-            f"standalone PVCs missing {PRUNE_ANNOTATION}: disabled: {missing}",
+            f"{label} missing {PRUNE_ANNOTATION}: disabled: {missing}",
         )
+
+    def test_all_standalone_pvcs_disable_flux_pruning(self) -> None:
+        pvcs = [
+            (path, doc)
+            for path, doc in _load_apps_docs()
+            if doc.get("kind") == "PersistentVolumeClaim"
+        ]
+        self.assertGreater(len(pvcs), 0, "expected standalone PersistentVolumeClaims in apps/")
+        self._assert_prune_disabled(pvcs, "standalone PVCs")
 
     def test_all_stateful_clusters_disable_flux_pruning(self) -> None:
         stateful_kinds = {"Cluster", "RabbitmqCluster"}
         clusters = [
             (path, doc)
-            for path, doc in _iter_apps_docs()
+            for path, doc in _load_apps_docs()
             if doc.get("kind") in stateful_kinds
         ]
         found_names = {
@@ -70,22 +78,7 @@ class StorageProtectionTests(unittest.TestCase):
             }.issubset(found_names),
             f"expected stateful clusters not all found; got {sorted(found_names)}",
         )
-
-        missing: list[str] = []
-        for path, doc in clusters:
-            meta = doc.get("metadata") or {}
-            annotations = meta.get("annotations") or {}
-            if annotations.get(PRUNE_ANNOTATION) != "disabled":
-                rel = path.relative_to(REPO_ROOT)
-                missing.append(
-                    f"{rel}:{doc.get('kind')}/{meta.get('namespace', 'default')}/{meta.get('name')}"
-                )
-
-        self.assertEqual(
-            missing,
-            [],
-            f"stateful clusters missing {PRUNE_ANNOTATION}: disabled: {missing}",
-        )
+        self._assert_prune_disabled(clusters, "stateful clusters")
 
     def test_immich_postgres_survives_single_disk_failure(self) -> None:
         cluster = load_doc(APPS_DIR / "immich-postgres.yaml", "Cluster", "immich-postgres")
