@@ -94,10 +94,7 @@ spec:
       updater:
         enabled: false
       admissionController:
-        resources:
-          limits:
-            cpu: 200m
-            memory: 500Mi
+        enabled: false
       recommender:
         resources:
           limits:

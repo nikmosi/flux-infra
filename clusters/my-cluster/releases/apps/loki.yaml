@@ -62,17 +62,7 @@ spec:
           memory: 1536Mi
 
     ingress:
-      enabled: true
-      ingressClassName: traefik
-      annotations:
-        traefik.ingress.kubernetes.io/router.entrypoints: websecure
-        traefik.ingress.kubernetes.io/router.middlewares: security-forwardauth-authelia@kubernetescrd
-      hosts:
-        - loki.xinfra.ru
-      tls:
-        - secretName: wildcard-xinfra-ru-tls
-          hosts:
-            - loki.xinfra.ru
+      enabled: false
 
     backend:
       replicas: 0
