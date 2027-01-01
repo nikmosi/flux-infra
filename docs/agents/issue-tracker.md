@@ -40,6 +40,10 @@ Create a GitHub issue in `nikmosi/flux-infra` via `gh issue create`.
 
 Read it as in **Read an issue** above.
 
+## When `/implement #<n>` finishes
+
+When all commits for `#<n>` are landed on `main` and `/code-review` passes with no open fixes, close the issue with `gh issue close <n> --comment "<commits + verification summary>"`. If working on a feature branch/PR, leave it open and include `Closes #<n>` in the PR body.
+
 ## Wayfinding operations
 
 Used by `/wayfinder`. The **map** is a single issue with **child** issues as tickets.
