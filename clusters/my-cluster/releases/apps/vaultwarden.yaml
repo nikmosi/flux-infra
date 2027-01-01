@@ -22,7 +22,7 @@ spec:
     image:
       registry: docker.io
       repository: vaultwarden/server
-      tag: "1.36.0-alpine"
+      tag: "1.38.0-alpine"
       pullPolicy: IfNotPresent
 
     replicas: 1
