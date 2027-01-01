@@ -27,7 +27,7 @@ class UpsnapProxyTests(unittest.TestCase):
         self.assertNotIn("proxy_pass", block)
 
     def test_upsnap_proxy_decouples_liveness_from_upstream_readiness(self) -> None:
-        workload = load_doc(UPSNAP_MANIFEST, "DaemonSet", "upsnap-proxy")
+        workload = load_doc(UPSNAP_MANIFEST, "Deployment", "upsnap-proxy")
         containers: list[dict[str, Any]] = workload["spec"]["template"]["spec"]["containers"]
         nginx = next(c for c in containers if c["name"] == "nginx")
 
@@ -40,11 +40,43 @@ class UpsnapProxyTests(unittest.TestCase):
             ignore = meta.get("annotations", {}).get("kube-score/ignore", "")
             self.assertNotIn("pod-probes-identical", ignore)
 
-    def test_upsnap_proxy_runs_as_daemonset_without_stale_node_pinning(self) -> None:
-        daemonset = load_doc(UPSNAP_MANIFEST, "DaemonSet", "upsnap-proxy")
-        self.assertNotIn("replicas", daemonset["spec"])
-        pod_spec: dict[str, Any] = daemonset["spec"]["template"]["spec"]
-        self.assertNotIn("affinity", pod_spec)
+    def test_upsnap_and_proxy_colocate_as_single_replica_deployments(self) -> None:
+        proxy = load_doc(UPSNAP_MANIFEST, "Deployment", "upsnap-proxy")
+        self.assertEqual(proxy["spec"].get("replicas"), 1)
+        required = (
+            proxy["spec"]["template"]["spec"]
+            .get("affinity", {})
+            .get("podAffinity", {})
+            .get("requiredDuringSchedulingIgnoredDuringExecution", [])
+        )
+        self.assertTrue(
+            any(
+                term.get("topologyKey") == "kubernetes.io/hostname"
+                and term.get("labelSelector", {}).get("matchLabels")
+                == {"app.kubernetes.io/name": "upsnap"}
+                for term in required
+            ),
+            "upsnap-proxy must require colocation with upsnap",
+        )
+
+        upsnap = load_doc(UPSNAP_MANIFEST, "Deployment", "upsnap")
+        preferred = (
+            upsnap["spec"]["template"]["spec"]
+            .get("affinity", {})
+            .get("podAffinity", {})
+            .get("preferredDuringSchedulingIgnoredDuringExecution", [])
+        )
+        self.assertTrue(
+            any(
+                term.get("podAffinityTerm", {}).get("topologyKey") == "kubernetes.io/hostname"
+                and term.get("podAffinityTerm", {})
+                .get("labelSelector", {})
+                .get("matchLabels")
+                == {"app.kubernetes.io/name": "upsnap-proxy"}
+                for term in preferred
+            ),
+            "upsnap must prefer colocation with upsnap-proxy on Recreate",
+        )
 
         service = load_doc(UPSNAP_MANIFEST, "Service", "upsnap")
         self.assertEqual(

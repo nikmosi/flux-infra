@@ -39,6 +39,15 @@ spec:
     spec:
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
+      affinity:
+        podAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: upsnap-proxy
+                topologyKey: kubernetes.io/hostname
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -142,7 +151,7 @@ data:
     }
 ---
 apiVersion: apps/v1
-kind: DaemonSet
+kind: Deployment
 metadata:
   name: upsnap-proxy
   namespace: apps-upsnap
@@ -151,6 +160,7 @@ metadata:
   annotations:
     kube-score/ignore: "pod-networkpolicy,container-ephemeral-storage-request-and-limit,container-image-pull-policy,container-security-context-user-group-id"
 spec:
+  replicas: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: upsnap-proxy
@@ -161,6 +171,13 @@ spec:
       annotations:
         kube-score/ignore: "pod-networkpolicy,container-ephemeral-storage-request-and-limit,container-image-pull-policy,container-security-context-user-group-id"
     spec:
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: upsnap
+              topologyKey: kubernetes.io/hostname
       securityContext:
         runAsNonRoot: true
         runAsUser: 101
