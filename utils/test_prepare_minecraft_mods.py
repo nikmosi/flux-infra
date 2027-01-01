@@ -4,11 +4,15 @@
 from __future__ import annotations
 
 import importlib.util
+import inspect
+import io
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import ModuleType, TracebackType
 from unittest.mock import patch
@@ -91,6 +95,40 @@ class ListArchiveEntriesTests(unittest.TestCase):
         self.assertFalse(entries[2].is_dir)
 
         self.assertEqual(entries[3].filename, "win_client.jar")
+
+    def test_skips_archive_header_block_before_separator(self) -> None:
+        slt_output = (
+            "7-Zip [64] 17.05 : Copyright (c) 1999-2021 Igor Pavlov\n"
+            "\n"
+            "Listing archive: /tmp/mods.7z\n"
+            "\n"
+            "--\n"
+            "Path = /tmp/mods.7z\n"
+            "Type = 7z\n"
+            "Physical Size = 99999\n"
+            "Headers Size = 256\n"
+            "Method = LZMA2:12\n"
+            "Solid = +\n"
+            "Blocks = 1\n"
+            "\n"
+            "----------\n"
+            "Path = mods/example.jar\n"
+            "Size = 4096\n"
+            "Attributes = A\n"
+        )
+        fake_result = subprocess.CompletedProcess(
+            args=["7z", "l", "-slt", "/tmp/mods.7z"],
+            returncode=0,
+            stdout=slt_output,
+            stderr="",
+        )
+        with patch.object(MOD.subprocess, "run", return_value=fake_result):
+            entries = MOD.list_archive_entries("7z", Path("/tmp/mods.7z"))
+
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0].path, "mods/example.jar")
+        self.assertEqual(entries[0].filename, "example.jar")
+        self.assertEqual(entries[0].size, 4096)
 
 
 class ClassifyArchiveModsTests(unittest.TestCase):
@@ -340,6 +378,255 @@ class UploadViaRsyncOrScpTests(unittest.TestCase):
 
             self.assertTrue(ok)
             run_mock.assert_not_called()
+
+
+class ExtractServerModsTests(unittest.TestCase):
+    def test_empty_extraction_list_returns_false_without_cleaning_or_running_7z(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(MOD.subprocess, "run") as run_mock,
+        ):
+            target = Path(tmp) / "mods"
+            target.mkdir()
+            sentinel = target / "existing.jar"
+            sentinel.write_bytes(b"keep")
+
+            ok = MOD.extract_server_mods(
+                seven_z="7z",
+                archive_path=Path(tmp) / "mods.7z",
+                target_dir=target,
+                entries_to_extract=[],
+                clean=True,
+            )
+
+            self.assertFalse(ok)
+            self.assertTrue(sentinel.is_file())
+            self.assertEqual(sentinel.read_bytes(), b"keep")
+            run_mock.assert_not_called()
+
+
+class PatchModIncompatibilitiesTests(unittest.TestCase):
+    @staticmethod
+    def _write_jar(path: Path, members: dict[str, bytes]) -> None:
+        with zipfile.ZipFile(path, "w") as zf:
+            for name, content in members.items():
+                zf.writestr(name, content)
+
+    def test_patches_all_matching_create_jars_in_sorted_order(self) -> None:
+        bad_recipe = "data/create/recipes/blasting/silver_ingot_compat_galosphere.json"
+        bad_adv = (
+            "data/create/advancements/recipes/misc/smelting/"
+            "silver_ingot_compat_galosphere.json"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            addon = target / "create-addon-1.0.jar"
+            core = target / "create-core-1.0.jar"
+            extra = target / "create-extra-1.0.jar"
+
+            self._write_jar(addon, {"META-INF/mods.toml": b"addon"})
+            self._write_jar(core, {"META-INF/mods.toml": b"core", bad_recipe: b"{}"})
+            self._write_jar(extra, {"META-INF/mods.toml": b"extra", bad_adv: b"{}"})
+
+            # Return jars in reverse order from Path.glob to verify deterministic sorting.
+            with (
+                patch.object(Path, "glob", return_value=iter([extra, addon, core])),
+                redirect_stdout(io.StringIO()) as stdout,
+            ):
+                MOD.patch_mod_incompatibilities(target)
+
+            self.assertEqual(
+                sorted(p.name for p in target.iterdir()),
+                ["create-addon-1.0.jar", "create-core-1.0.jar", "create-extra-1.0.jar"],
+            )
+            with zipfile.ZipFile(core, "r") as zf:
+                self.assertEqual(zf.namelist(), ["META-INF/mods.toml"])
+            with zipfile.ZipFile(extra, "r") as zf:
+                self.assertEqual(zf.namelist(), ["META-INF/mods.toml"])
+            with zipfile.ZipFile(addon, "r") as zf:
+                self.assertEqual(zf.namelist(), ["META-INF/mods.toml"])
+
+            output = stdout.getvalue()
+            self.assertLess(
+                output.index("create-core-1.0.jar"),
+                output.index("create-extra-1.0.jar"),
+            )
+
+    def test_corrupt_zip_cleans_up_temp_file_without_jar_suffix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            corrupt = target / "create-broken-1.0.jar"
+            # Valid zip structure with corrupted member payload so ZipFile opens and fails mid-read.
+            self._write_jar(corrupt, {"META-INF/mods.toml": b"hello world payload"})
+            raw = bytearray(corrupt.read_bytes())
+            payload_pos = raw.index(b"hello world payload")
+            raw[payload_pos] ^= 0xFF
+            corrupt.write_bytes(bytes(raw))
+
+            with self.assertRaises(zipfile.BadZipFile):
+                MOD.patch_mod_incompatibilities(target)
+
+            self.assertEqual([p.name for p in target.iterdir()], ["create-broken-1.0.jar"])
+
+    def test_uses_non_jar_temp_file_and_cleans_up_on_replace_error(self) -> None:
+        bad_recipe = "data/create/recipes/blasting/silver_ingot_compat_galosphere.json"
+        seen_temp_paths: list[Path] = []
+
+        def fail_replace(src: str | Path, _dst: str | Path) -> None:
+            seen_temp_paths.append(Path(src))
+            raise OSError("replace failed")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            jar = target / "create-core-1.0.jar"
+            self._write_jar(jar, {"META-INF/mods.toml": b"core", bad_recipe: b"{}"})
+
+            with (
+                patch.object(MOD.os, "replace", side_effect=fail_replace),
+                self.assertRaises(OSError),
+            ):
+                MOD.patch_mod_incompatibilities(target)
+
+            self.assertEqual(len(seen_temp_paths), 1)
+            self.assertFalse(seen_temp_paths[0].name.endswith(".jar"))
+            self.assertEqual([p.name for p in target.iterdir()], ["create-core-1.0.jar"])
+
+
+class PrintSummaryTests(unittest.TestCase):
+    def test_signature_has_no_dry_run_parameter(self) -> None:
+        params = inspect.signature(MOD.print_summary).parameters
+        self.assertNotIn("dry_run", params)
+
+    def test_summary_reflects_actual_utilities_in_rich_and_ascii_modes(self) -> None:
+        from rich.console import Console
+
+        custom_util = MOD.UtilityMod(
+            name="Custom Utility Forge",
+            purpose="Testing",
+            default_filename="custom-1.0.jar",
+            filename_pattern=r"^custom-.*\.jar$",
+            urls=["https://example.com/custom-1.0.jar"],
+        )
+        filter_res = MOD.FilterResult(total_index_mods=1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "mods.7z"
+            archive.write_bytes(b"7z")
+            target = Path(tmp) / "out"
+
+            # Rich output with custom utility
+            rich_buf = io.StringIO()
+            test_console = Console(file=rich_buf, width=200, force_terminal=False)
+            with (
+                patch.object(MOD, "HAS_RICH", True),
+                patch.object(MOD, "console", test_console),
+            ):
+                MOD.print_summary(
+                    archive_path=archive,
+                    target_dir=target,
+                    filter_res=filter_res,
+                    utilities=[custom_util],
+                )
+            rich_out = rich_buf.getvalue()
+            self.assertIn("Custom Utility Forge", rich_out)
+            self.assertNotIn("FTB Essentials, LuckPerms, Chunky", rich_out)
+
+            # Rich output with empty utilities (--skip-download)
+            rich_empty_buf = io.StringIO()
+            empty_console = Console(file=rich_empty_buf, width=200, force_terminal=False)
+            with (
+                patch.object(MOD, "HAS_RICH", True),
+                patch.object(MOD, "console", empty_console),
+            ):
+                MOD.print_summary(
+                    archive_path=archive,
+                    target_dir=target,
+                    filter_res=filter_res,
+                    utilities=[],
+                )
+            rich_empty_out = rich_empty_buf.getvalue()
+            self.assertIn("0 (none)", rich_empty_out)
+            self.assertNotIn("FTB Essentials, LuckPerms, Chunky", rich_empty_out)
+
+            # ASCII output with custom utility and empty utilities
+            ascii_buf = io.StringIO()
+            with patch.object(MOD, "HAS_RICH", False), redirect_stdout(ascii_buf):
+                MOD.print_summary(
+                    archive_path=archive,
+                    target_dir=target,
+                    filter_res=filter_res,
+                    utilities=[custom_util],
+                )
+            self.assertIn("1 (Custom Utility Forge)", ascii_buf.getvalue())
+
+            ascii_empty_buf = io.StringIO()
+            with patch.object(MOD, "HAS_RICH", False), redirect_stdout(ascii_empty_buf):
+                MOD.print_summary(
+                    archive_path=archive,
+                    target_dir=target,
+                    filter_res=filter_res,
+                    utilities=[],
+                )
+            self.assertIn("0 (none)", ascii_empty_buf.getvalue())
+
+
+class MainUtilityDownloadFailureTests(unittest.TestCase):
+    def test_failed_utility_download_exits_nonzero_before_ssh_upload(self) -> None:
+        util_ok = MOD.UtilityMod(
+            name="Ok Util",
+            purpose="Ok",
+            default_filename="ok-1.0.jar",
+            filename_pattern=r"^ok-.*\.jar$",
+            urls=["https://example.com/ok-1.0.jar"],
+        )
+        util_fail = MOD.UtilityMod(
+            name="Broken Util",
+            purpose="Broken",
+            default_filename="broken-1.0.jar",
+            filename_pattern=r"^broken-.*\.jar$",
+            urls=["https://example.com/broken-1.0.jar"],
+        )
+        entry = MOD.ArchiveEntry("mods/server.jar", "server.jar", 100, False)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "mods.7z"
+            archive.write_bytes(b"7z")
+            extract_dir = Path(tmp) / "out"
+            argv = [
+                "prepare-minecraft-mods.py",
+                "--archive",
+                str(archive),
+                "--extract-dir",
+                str(extract_dir),
+                "--upload-ssh",
+                "host:/data/mods",
+            ]
+
+            with (
+                patch.object(sys, "argv", argv),
+                patch.object(MOD, "SERVER_UTILITIES", [util_ok, util_fail]),
+                patch.object(MOD, "check_7z_installed", return_value="7z"),
+                patch.object(MOD, "list_archive_entries", return_value=[entry]),
+                patch.object(MOD, "parse_packwiz_index", return_value={}),
+                patch.object(MOD, "print_summary"),
+                patch.object(MOD, "extract_server_mods", return_value=True),
+                patch.object(
+                    MOD,
+                    "download_utility",
+                    side_effect=[
+                        (True, "Downloaded", extract_dir / "ok-1.0.jar"),
+                        (False, "HTTP 503", None),
+                    ],
+                ) as dl_mock,
+                patch.object(MOD, "patch_mod_incompatibilities") as patch_mock,
+                patch.object(MOD, "upload_via_rsync_or_scp") as upload_mock,
+            ):
+                rc = MOD.main()
+
+            self.assertNotEqual(rc, 0)
+            self.assertEqual(dl_mock.call_count, 2)
+            patch_mock.assert_not_called()
+            upload_mock.assert_not_called()
 
 
 if __name__ == "__main__":
