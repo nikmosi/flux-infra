@@ -73,6 +73,70 @@ spec:
               - alertname =~ Qingping(High|Low|Critical).*
             equal:
               - device_name
+          - source_matchers:
+              - alertname = LonghornVolumeActualSpaceCritical
+              - severity = critical
+            target_matchers:
+              - alertname = LonghornVolumeActualSpaceWarning
+              - severity = warning
+            equal:
+              - namespace
+              - volume
+          - source_matchers:
+              - alertname = LonghornDiskStorageCritical
+              - severity = critical
+            target_matchers:
+              - alertname = LonghornDiskStorageWarning
+              - severity = warning
+            equal:
+              - namespace
+              - node
+              - disk
+          - source_matchers:
+              - alertname = LonghornNodeStorageCritical
+              - severity = critical
+            target_matchers:
+              - alertname = LonghornNodeStorageWarning
+              - severity = warning
+            equal:
+              - namespace
+              - node
+          - source_matchers:
+              - alertname = LonghornVolumeFault
+              - severity = critical
+            target_matchers:
+              - alertname = LonghornVolumeDegraded
+              - severity = warning
+            equal:
+              - namespace
+              - volume
+          - source_matchers:
+              - alertname = QingpingCriticallyHighCO2
+              - severity = critical
+            target_matchers:
+              - alertname = QingpingHighCO2
+              - severity = warning
+            equal:
+              - namespace
+              - device_name
+          - source_matchers:
+              - alertname = QingpingCriticalPM25
+              - severity = critical
+            target_matchers:
+              - alertname = QingpingHighPM25
+              - severity = warning
+            equal:
+              - namespace
+              - device_name
+          - source_matchers:
+              - alertname = QingpingBatteryCritical
+              - severity = critical
+            target_matchers:
+              - alertname = QingpingBatteryLow
+              - severity = warning
+            equal:
+              - namespace
+              - device_name
         route:
           group_by:
             - namespace
