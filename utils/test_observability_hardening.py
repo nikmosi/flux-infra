@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import unittest
 from typing import Any
 
@@ -12,6 +13,23 @@ GRAFANA_ADMIN_SECRET = CLUSTER_ROOT / "secrets" / "grafana-admin.enc.yaml"
 GRAFANA_ADMIN_SECRET_NAME = "grafana-admin"
 GRAFANA_ADMIN_USER_KEY = "admin-user"
 GRAFANA_ADMIN_PASSWORD_KEY = "admin-password"
+
+PINNED_PYTHON_ALPINE_RE = re.compile(
+    r"^python:\d+\.\d+\.\d+-alpine\d+\.\d+@sha256:[0-9a-f]{64}$"
+)
+
+
+def _extra_manifest(hr: dict[str, Any], kind: str, name: str) -> dict[str, Any]:
+    for item in hr["spec"]["values"].get("extraManifests", []):
+        meta = item.get("metadata") if isinstance(item, dict) else None
+        if (
+            isinstance(item, dict)
+            and item.get("kind") == kind
+            and isinstance(meta, dict)
+            and meta.get("name") == name
+        ):
+            return item
+    raise AssertionError(f"extraManifest {kind}/{name} not found in HelmRelease")
 
 
 class ObservabilityHardeningTests(unittest.TestCase):
@@ -119,6 +137,96 @@ class ObservabilityHardeningTests(unittest.TestCase):
         )
         self.assertNotIn("adminPassword", grafana)
         self.assertNotIn("adminUser", grafana)
+
+    def test_alertmanager_ntfy_adapter_pins_image_digest_and_pull_policy(self) -> None:
+        hr = load_doc(
+            OPERATORS_DIR / "kube-prometheus-stack.yaml",
+            "HelmRelease",
+            "kube-prometheus-stack",
+        )
+        deploy = _extra_manifest(hr, "Deployment", "alertmanager-ntfy-adapter")
+        container = next(
+            c for c in deploy["spec"]["template"]["spec"]["containers"] if c["name"] == "adapter"
+        )
+        self.assertRegex(
+            container.get("image", ""),
+            PINNED_PYTHON_ALPINE_RE,
+            "alertmanager-ntfy-adapter image must pin an exact patch tag and sha256 digest",
+        )
+        self.assertEqual(container.get("imagePullPolicy"), "IfNotPresent")
+
+    def test_alertmanager_ntfy_adapter_reloads_on_configmap_change(self) -> None:
+        hr = load_doc(
+            OPERATORS_DIR / "kube-prometheus-stack.yaml",
+            "HelmRelease",
+            "kube-prometheus-stack",
+        )
+        cm = _extra_manifest(hr, "ConfigMap", "alertmanager-ntfy-adapter")
+        for key, value in cm.get("data", {}).items():
+            self.assertNotIn(
+                "{{",
+                str(value),
+                f"ConfigMap key {key!r} must not contain unescaped Helm template delimiters",
+            )
+            self.assertNotIn(
+                "}}",
+                str(value),
+                f"ConfigMap key {key!r} must not contain unescaped Helm template delimiters",
+            )
+
+        deploy = _extra_manifest(hr, "Deployment", "alertmanager-ntfy-adapter")
+        annotations = deploy["spec"]["template"]["metadata"].get("annotations", {})
+        checksum = annotations.get("checksum/config", "")
+        self.assertIsInstance(checksum, str)
+        self.assertIn("alertmanager-ntfy-adapter", checksum)
+        self.assertIn("ConfigMap", checksum)
+        self.assertIn("sha256sum", checksum)
+        self.assertIn(".data", checksum)
+
+    def test_grafana_sidecars_probe_distinct_healthz_endpoints(self) -> None:
+        hr = load_doc(
+            OPERATORS_DIR / "kube-prometheus-stack.yaml",
+            "HelmRelease",
+            "kube-prometheus-stack",
+        )
+        sidecar: dict[str, Any] = hr["spec"]["values"]["grafana"]["sidecar"]
+        dash_port = sidecar.get("dashboards", {}).get("env", {}).get("HEALTH_PORT")
+        ds_port = sidecar.get("datasources", {}).get("env", {}).get("HEALTH_PORT")
+
+        self.assertIsInstance(dash_port, str)
+        self.assertIsInstance(ds_port, str)
+        self.assertNotEqual(
+            dash_port,
+            ds_port,
+            "Grafana dashboard and datasource sidecars share a pod network namespace "
+            "and must bind distinct HEALTH_PORT values",
+        )
+        for port in (dash_port, ds_port):
+            self.assertTrue(port.isdigit(), f"HEALTH_PORT must be numeric, got {port!r}")
+            self.assertTrue(
+                1024 <= int(port) <= 65535,
+                f"HEALTH_PORT must be an unprivileged port, got {port!r}",
+            )
+
+        for probe_name in ("readinessProbe", "livenessProbe"):
+            probe = sidecar.get(probe_name)
+            assert isinstance(probe, dict), f"sidecar.{probe_name} must be configured"
+            cmd = probe.get("exec", {}).get("command", [])
+            cmd_text = " ".join(str(part) for part in cmd)
+            self.assertNotIn("/proc/1", cmd_text, f"sidecar.{probe_name} must not check /proc/1")
+            self.assertNotIn("test -d", cmd_text, f"sidecar.{probe_name} must not run test -d")
+            self.assertIn("/healthz", cmd_text, f"sidecar.{probe_name} must probe /healthz")
+            self.assertIn(
+                "HEALTH_PORT",
+                cmd_text,
+                f"sidecar.{probe_name} must read per-sidecar HEALTH_PORT",
+            )
+
+        self.assertGreaterEqual(
+            sidecar["livenessProbe"].get("initialDelaySeconds", 0),
+            30,
+            "livenessProbe must tolerate initial sidecar-reload wait against Grafana",
+        )
 
 
 if __name__ == "__main__":
