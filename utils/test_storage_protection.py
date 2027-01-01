@@ -116,24 +116,8 @@ class StorageProtectionTests(unittest.TestCase):
         )
 
     def test_longhorn_declares_scheduled_s3_backup_recurring_job(self) -> None:
-        longhorn_docs = [
-            doc
-            for path, doc in _load_apps_docs()
-            if path == APPS_DIR / "longhorn.yaml"
-        ]
-        backup_targets = [
-            doc
-            for doc in longhorn_docs
-            if doc.get("kind") == "BackupTarget"
-            and (doc.get("metadata") or {}).get("name") == "default"
-        ]
-        self.assertEqual(
-            len(backup_targets),
-            1,
-            "expected default Longhorn BackupTarget in "
-            "clusters/my-cluster/releases/apps/longhorn.yaml",
-        )
-        target_spec: dict[str, Any] = backup_targets[0].get("spec") or {}
+        backup_target = load_doc(APPS_DIR / "longhorn.yaml", "BackupTarget", "default")
+        target_spec: dict[str, Any] = backup_target.get("spec") or {}
         self.assertTrue(
             str(target_spec.get("backupTargetURL", "")).startswith("s3://"),
             f"default BackupTarget must target s3://, got {target_spec.get('backupTargetURL')!r}",
