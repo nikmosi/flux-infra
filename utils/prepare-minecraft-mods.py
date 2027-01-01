@@ -23,7 +23,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 # Optional Rich integration for pretty formatting
 try:
@@ -39,11 +39,7 @@ except ImportError:
 
 # Default locations
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_ARCHIVE = Path("/home/nik/git-repos/flux/mods.7z")
-if not DEFAULT_ARCHIVE.is_file():
-    fallback_archive = REPO_ROOT / "mods.7z"
-    if fallback_archive.is_file():
-        DEFAULT_ARCHIVE = fallback_archive
+DEFAULT_ARCHIVE = REPO_ROOT / "mods.7z"
 
 DEFAULT_EXTRACT_DIR = Path("/tmp/mc-server-mods")
 
@@ -218,7 +214,7 @@ def list_archive_entries(seven_z: str, archive_path: Path) -> list[ArchiveEntry]
         if not path:
             continue
 
-        size = int(data.get("Size", "0"))
+        size = int(data.get("Size") or "0")
         attrs = data.get("Attributes", "")
         is_dir = attrs.startswith("D") or data.get("Folder", "") == "+"
         filename = Path(path).name
@@ -290,14 +286,13 @@ def classify_archive_mods(
     """Classify archive mods into client-only, server-compatible, duplicates, and unindexed."""
     result = FilterResult(total_index_mods=len(packwiz_mods))
 
-    # Candidate mods: direct children of mods/ (excluding .index and .connector)
+    # Candidate mods: direct children of mods/ (excluding nested subdirectories)
     mods_entries = [
         e
         for e in archive_entries
         if not e.is_dir
-        and e.path.startswith("mods/")
-        and not e.path.startswith("mods/.index")
-        and not e.path.startswith("mods/.connector")
+        and len(parts := PurePosixPath(e.path.replace("\\", "/")).parts) == 2
+        and parts[0] == "mods"
     ]
 
     for entry in mods_entries:
@@ -369,17 +364,33 @@ def download_utility(
             req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=20) as resp:
                 data = resp.read()
+                if not data.startswith(b"PK\x03\x04"):
+                    raise ValueError(f"Downloaded file from {url} is not a valid JAR/ZIP archive")
 
                 # Infer final filename if redirected and matches jar
                 final_url = resp.geturl()
-                final_name = Path(urllib.parse.urlparse(final_url).path).name
+                final_name = Path(urllib.parse.unquote(urllib.parse.urlparse(final_url).path)).name
                 if final_name.endswith(".jar") and "download" not in final_name:
                     dest_file = target_dir / final_name
                 else:
                     dest_file = target_path
 
-                with open(dest_file, "wb") as f:
-                    f.write(data)
+                fd, tmp_name = tempfile.mkstemp(
+                    prefix=f".{dest_file.name}.",
+                    suffix=".tmp",
+                    dir=target_dir,
+                )
+                tmp_path = Path(tmp_name)
+                try:
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(data)
+                        f.flush()
+                        os.fsync(f.fileno())
+                    os.chmod(tmp_path, 0o644)
+                    os.replace(tmp_path, dest_file)
+                except Exception:
+                    tmp_path.unlink(missing_ok=True)
+                    raise
 
                 return (
                     True,
@@ -510,7 +521,18 @@ def upload_via_rsync_or_scp(source_dir: Path, remote_dest: str, dry_run: bool = 
     if has_rsync:
         cmd = ["rsync", "-avz", "--progress", src, dest]
     else:
-        cmd = ["scp", "-r", f"{src}*", remote_dest]
+        items = (
+            sorted(str(p) for p in source_dir.iterdir() if not p.name.startswith("."))
+            if source_dir.is_dir()
+            else []
+        )
+        if not items:
+            if dry_run:
+                print(f"[DRY-RUN] Upload command: scp -r <files in {src}> {remote_dest}")
+                return True
+            print(f"No files to upload from {source_dir}.", file=sys.stderr)
+            return False
+        cmd = ["scp", "-r", *items, remote_dest]
 
     cmd_str = " ".join(cmd)
     if dry_run:
