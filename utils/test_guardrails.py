@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
 import textwrap
@@ -402,16 +403,39 @@ class SecretGuardrailTests(unittest.TestCase):
                 "      token: plaintext-oops\n"
                 "sops:\n"
                 "  version: 3.13.1\n",
+                "unencrypted data/stringData",
+            ),
+            (
+                "list-item-sops-last-applied.yaml",
+                "apiVersion: v1\n"
+                "kind: List\n"
+                "items:\n"
+                "  - apiVersion: v1\n"
+                "    kind: Secret\n"
+                "    metadata:\n"
+                "      name: leaked-item-annotation\n"
+                "      annotations:\n"
+                "        kubectl.kubernetes.io/last-applied-configuration: "
+                '\'{"stringData":{"token":"plain"}}\'\n'
+                "    stringData:\n"
+                "      token: ENC[AES256_GCM,data:abc,iv:def,tag:ghi,type:str]\n"
+                "    sops:\n"
+                "      version: 3.13.1\n",
+                "last-applied-configuration",
             ),
         )
         with tempfile.TemporaryDirectory() as tmp:
-            for name, content in cases:
+            for entry in cases:
+                name, content = entry[0], entry[1]
+                expected = entry[2] if len(entry) > 2 else name
                 with self.subTest(case=name):
                     fixture = Path(tmp) / name
                     fixture.write_text(content, encoding="utf-8")
                     result = _run_guardrail(fixture)
-                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertIn(name, result.stderr + result.stdout)
+                    combined = result.stderr + result.stdout
+                    self.assertNotEqual(result.returncode, 0, combined)
+                    self.assertIn(name, combined)
+                    self.assertIn(expected, combined)
 
             clean_list = Path(tmp) / "clean-list.yaml"
             clean_list.write_text(
@@ -481,6 +505,27 @@ class SecretGuardrailTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn(kustomization.name, result.stderr + result.stdout)
 
+            for name, content in (
+                ("empty-seq.yaml", "kind: Kustomization\nsecretGenerator: []\n"),
+                ("null-gen.yaml", "kind: Kustomization\nsecretGenerator: null\n"),
+            ):
+                with self.subTest(case=name):
+                    fixture = Path(tmp) / name
+                    fixture.write_text(content, encoding="utf-8")
+                    result = _run_guardrail(fixture)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+            for name, content in (
+                ("scalar-gen.yaml", "kind: Kustomization\nsecretGenerator: leaked\n"),
+                ("map-gen.yaml", "kind: Kustomization\nsecretGenerator:\n  name: leaked\n"),
+            ):
+                with self.subTest(case=name):
+                    fixture = Path(tmp) / name
+                    fixture.write_text(content, encoding="utf-8")
+                    result = _run_guardrail(fixture)
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("secretGenerator", result.stderr + result.stdout)
+
     def test_fails_closed_on_malformed_yaml(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             broken = Path(tmp) / "broken.yaml"
@@ -508,12 +553,8 @@ class SecretGuardrailTests(unittest.TestCase):
                 encoding="utf-8",
             )
             log_file = root / "yq-calls.log"
-            real_yq = subprocess.run(
-                ["which", "yq"],
-                capture_output=True,
-                text=True,
-                check=True,
-            ).stdout.strip()
+            real_yq = shutil.which("yq")
+            assert real_yq is not None, "yq must be on PATH"
             stub_bin = root / "bin"
             stub_bin.mkdir()
             stub_yq = stub_bin / "yq"

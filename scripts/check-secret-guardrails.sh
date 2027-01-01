@@ -48,56 +48,51 @@ select(tag == "!!map")
             and (((parent | parent | .kind) == "List") or ((parent | parent | .kind) == "SecretList"))
           )
         )
-      | select(
-          (.kind == "Secret")
-          or (
-            (path | length > 0)
-            and ((parent | parent | .kind) == "SecretList")
-            and (.kind != "List")
-            and (.kind != "SecretList")
-          )
-        )
+      | ($doc_sops or has("sops")) as $has_sops
       | (
           (
-            select(($doc_sops or has("sops")) | not)
-            | . = "plaintext_secret"
+            select(
+              (.kind == "Secret")
+              or (
+                (path | length > 0)
+                and ((parent | parent | .kind) == "SecretList")
+                and (.kind != "List")
+                and (.kind != "SecretList")
+              )
+            )
+            | (
+                (
+                  select($has_sops | not)
+                  | . = "plaintext_secret"
+                ),
+                (
+                  select($has_sops)
+                  | (.data, .stringData)
+                  | select(tag != "!!null" and tag != "!!map")
+                  | . = "non_map_secret_payload"
+                ),
+                (
+                  select($has_sops)
+                  | (.data, .stringData)
+                  | select(tag == "!!map")
+                  | to_entries | .[]
+                  | select(.value | tag != "!!null")
+                  | select(.value != "")
+                  | select((.value | tag != "!!str") or ((.value | trim | test(strenv(SOPS_ENC_RE))) | not))
+                  | . = "unencrypted_secret_values"
+                )
+              )
           ),
           (
-            select($doc_sops or has("sops"))
-            | (.data, .stringData)
-            | select(tag != "!!null" and tag != "!!map")
-            | . = "non_map_secret_payload"
-          ),
-          (
-            select($doc_sops or has("sops"))
-            | (.data, .stringData)
+            select($has_sops or strenv(IS_ENC_FILE) == "1")
+            | .metadata.annotations
             | select(tag == "!!map")
             | to_entries | .[]
-            | select(.value | tag != "!!null")
-            | select(.value != "")
+            | select(.key | test("last-applied-configuration"))
             | select((.value | tag != "!!str") or ((.value | trim | test(strenv(SOPS_ENC_RE))) | not))
-            | . = "unencrypted_secret_values"
+            | . = "sops_last_applied"
           )
         )
-    ),
-    (
-      $doc
-      | select($doc_sops or strenv(IS_ENC_FILE) == "1")
-      | .. | select(tag == "!!map")
-      | select(
-          (path | length == 0)
-          or (
-            (path | all_c(. == "items" or tag == "!!int"))
-            and ((parent | parent | tag) == "!!map")
-            and (((parent | parent | .kind) == "List") or ((parent | parent | .kind) == "SecretList"))
-          )
-        )
-      | .metadata.annotations
-      | select(tag == "!!map")
-      | to_entries | .[]
-      | select(.key | test("last-applied-configuration"))
-      | select((.value | tag != "!!str") or ((.value | trim | test(strenv(SOPS_ENC_RE))) | not))
-      | . = "sops_last_applied"
     )
   ] | unique | .[]
 EOF

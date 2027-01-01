@@ -514,19 +514,20 @@ class HistoryGateTests(unittest.TestCase):
             env=env,
         )
 
-    def test_trufflehog_clean_exit_passes_gate(self) -> None:
+    def _commit_clean_readme(self) -> None:
         (self.repo / "README.md").write_text("clean\n", encoding="utf-8")
         _git(self.repo, "add", ".")
         _git(self.repo, "commit", "-m", "docs: clean")
+
+    def test_trufflehog_clean_exit_passes_gate(self) -> None:
+        self._commit_clean_readme()
 
         res = self._run_gate_with_trufflehog_stub("exit 0")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("PASS: 0 history gate findings", res.stdout)
 
     def test_trufflehog_parses_json_findings_and_ignores_noise(self) -> None:
-        (self.repo / "README.md").write_text("clean\n", encoding="utf-8")
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "docs: clean")
+        self._commit_clean_readme()
 
         finding_full = json.dumps(
             {
@@ -572,9 +573,7 @@ class HistoryGateTests(unittest.TestCase):
         self.assertIn("FAIL: 2 history gate finding(s)", res.stderr)
 
     def test_trufflehog_nonzero_without_json_findings_fails_closed(self) -> None:
-        (self.repo / "README.md").write_text("clean\n", encoding="utf-8")
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "docs: clean")
+        self._commit_clean_readme()
 
         stub_body = (
             "echo 'fatal: unable to open git repo' >&2\n"
