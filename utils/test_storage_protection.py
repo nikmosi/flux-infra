@@ -114,6 +114,40 @@ class StorageProtectionTests(unittest.TestCase):
             f"walStorage={wal_storage_class!r}",
         )
 
+    def test_critical_pvcs_use_replicated_longhorn(self) -> None:
+        critical = {
+            ("apps", "immich-library"): APPS_DIR / "immich.yaml",
+            ("security", "lldap-data"): APPS_DIR / "pvcs.yaml",
+        }
+        for (namespace, name), path in critical.items():
+            pvc = load_doc(path, "PersistentVolumeClaim", name)
+            self.assertEqual(pvc["metadata"]["namespace"], namespace)
+            self.assertEqual(
+                pvc["spec"].get("storageClassName"),
+                "longhorn",
+                f"{namespace}/{name} must use the 3-replica longhorn StorageClass",
+            )
+
+    def test_default_storage_class_is_replicated_longhorn(self) -> None:
+        longhorn_hr = load_doc(
+            OPERATORS_DIR / "longhorn.yaml",
+            "HelmRelease",
+            "longhorn",
+        )
+        persistence = longhorn_hr["spec"]["values"]["persistence"]
+        self.assertIs(persistence["defaultClass"], True)
+        self.assertGreaterEqual(int(persistence["defaultClassReplicaCount"]), 3)
+
+        low = load_doc(
+            REPO_ROOT / "clusters/my-cluster/infrastructure/storage/storageclasses.yaml",
+            "StorageClass",
+            "longhorn-low",
+        )
+        default_flag = low["metadata"]["annotations"][
+            "storageclass.kubernetes.io/is-default-class"
+        ]
+        self.assertEqual(default_flag, "false")
+
     def test_longhorn_declares_scheduled_s3_backup_recurring_job(self) -> None:
         backup_target = load_doc(APPS_DIR / "longhorn.yaml", "BackupTarget", "default")
         target_spec: dict[str, Any] = backup_target.get("spec") or {}

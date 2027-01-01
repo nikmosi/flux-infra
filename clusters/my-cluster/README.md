@@ -12,7 +12,7 @@ clusters/my-cluster/
 │   ├── namespaces/                     # Определение namespaces
 │   ├── cert-manager/                   # ClusterIssuer + Certificate (Let's Encrypt)
 │   ├── rabbitmq-operators/             # Операторы RabbitMQ (cluster + topology)
-│   ├── storage/                        # StorageClasses (local-path, longhorn-low)
+│   ├── storage/                        # StorageClasses (local-path, longhorn-low; default is chart-provided longhorn)
 │   ├── traefik/                        # Traefik HelmRelease
 │   ├── traefik-configs/                # Traefik CRDs (Middleware, TLSOption, IngressRoute для Flux Web UI)
 │   └── flux-operator.yaml              # Flux Operator (OCIRepository + HelmRelease)

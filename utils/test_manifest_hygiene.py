@@ -86,13 +86,13 @@ class ManifestHygieneTests(unittest.TestCase):
         unused = sorted(declared - referenced)
         self.assertEqual(unused, [], f"unused HelmRepository entries remain: {unused}")
 
-    def test_lldap_data_pvc_retained_and_wired_to_longhorn_low(self) -> None:
+    def test_lldap_data_pvc_retained_and_wired_to_longhorn(self) -> None:
         pvc = load_doc(
             CLUSTER_ROOT / "releases" / "apps" / "pvcs.yaml",
             "PersistentVolumeClaim",
             "lldap-data",
         )
-        self.assertEqual(pvc["spec"].get("storageClassName"), "longhorn-low")
+        self.assertEqual(pvc["spec"].get("storageClassName"), "longhorn")
 
         lldap_hr = load_doc(
             CLUSTER_ROOT / "releases" / "apps" / "lldap.yaml",
@@ -105,7 +105,7 @@ class ManifestHygieneTests(unittest.TestCase):
             .get("persistence", {})
             .get("storageClass")
         )
-        self.assertEqual(storage_class, "longhorn-low")
+        self.assertEqual(storage_class, "longhorn")
 
     def test_zot_manifest_excludes_helm_docs_table(self) -> None:
         zot_path = CLUSTER_ROOT / "releases" / "apps" / "zot.yaml"

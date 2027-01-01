@@ -19,7 +19,7 @@ spec:
       image:
         pullPolicy: Always
       persistence:
-        storageClass: longhorn-low
+        storageClass: longhorn
       resources:
         requests:
           cpu: 100m

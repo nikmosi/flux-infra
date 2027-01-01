@@ -69,7 +69,7 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
-  storageClassName: longhorn-low
+  storageClassName: longhorn
   resources:
     requests:
       storage: 1Gi

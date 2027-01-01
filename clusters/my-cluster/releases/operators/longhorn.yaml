@@ -23,7 +23,7 @@ spec:
     ingress:
       enabled: false
     persistence:
-      defaultClass: false
+      defaultClass: true
       defaultClassReplicaCount: 3
     defaultSettings:
       defaultReplicaCount: 3
