@@ -6,8 +6,6 @@ metadata:
   namespace: developer-tools
 spec:
   interval: 5m
-  upgrade:
-    force: true
   chart:
     spec:
       chart: k8s/apps/forgesync

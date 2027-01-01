@@ -12,16 +12,6 @@ spec:
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository
 metadata:
-  name: crowdsecurity
-  namespace: flux-system
-spec:
-  interval: 1h
-  timeout: 5m0s
-  url: https://crowdsecurity.github.io/helm-charts
----
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: HelmRepository
-metadata:
   name: emberstack
   namespace: flux-system
 spec:
@@ -52,16 +42,6 @@ spec:
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository
 metadata:
-  name: grafana-community
-  namespace: flux-system
-spec:
-  type: oci
-  interval: 1h
-  url: oci://ghcr.io/grafana-community/helm-charts
----
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: HelmRepository
-metadata:
   name: kube-prometheus-stack
   namespace: flux-system
 spec:
@@ -77,16 +57,6 @@ metadata:
 spec:
   interval: 10m0s
   url: https://charts.longhorn.io
----
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: HelmRepository
-metadata:
-  name: mailu
-  namespace: flux-system
-spec:
-  interval: 1h
-  timeout: 5m0s
-  url: https://mailu.github.io/helm-charts
 ---
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository
@@ -127,16 +97,6 @@ spec:
   interval: 1h
   timeout: 5m0s
   url: https://guerzon.github.io/vaultwarden
----
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: HelmRepository
-metadata:
-  name: vikunja
-  namespace: flux-system
-spec:
-  type: oci
-  interval: 1h
-  url: oci://ghcr.io/go-vikunja/helm-chart
 ---
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository

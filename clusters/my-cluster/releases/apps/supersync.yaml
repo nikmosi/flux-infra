@@ -5,7 +5,6 @@ metadata:
   name: supersync
   namespace: apps
 spec:
-  suspend: false
   dependsOn:
     - name: cnpg
       namespace: database

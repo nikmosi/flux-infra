@@ -17,7 +17,7 @@ spec:
       author:
         email: fluxcd@xinfra.ru
         name: fluxcdbot
-      messageTemplate: "chroma(ci): update image tags [bot]"
+      messageTemplate: "chore(ci): update image tags [bot]"
     push:
       branch: main
   update:

@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Contract tests for manifest hygiene and dead-config removal."""
+
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CLUSTER_ROOT = REPO_ROOT / "clusters" / "my-cluster"
+
+
+def _load_doc(path: Path, kind: str, name: str) -> dict[str, Any]:
+    docs = [d for d in yaml.safe_load_all(path.read_text(encoding="utf-8")) if isinstance(d, dict)]
+    for doc in docs:
+        meta = doc.get("metadata")
+        if doc.get("kind") == kind and isinstance(meta, dict) and meta.get("name") == name:
+            return doc
+    raise AssertionError(f"Resource {kind}/{name} not found in {path}")
+
+
+def _collect_helm_repo_refs(root: Path) -> set[str]:
+    refs: set[str] = set()
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            source_ref = node.get("sourceRef")
+            if (
+                isinstance(source_ref, dict)
+                and source_ref.get("kind") == "HelmRepository"
+                and isinstance(source_ref.get("name"), str)
+            ):
+                refs.add(source_ref["name"])
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    for path in sorted(root.rglob("*.yaml")):
+        if path.name.endswith(".enc.yaml"):
+            continue
+        for doc in yaml.safe_load_all(path.read_text(encoding="utf-8")):
+            walk(doc)
+    return refs
+
+
+class ManifestHygieneTests(unittest.TestCase):
+    def test_traefik_has_no_mail_entrypoints_and_keeps_forgejo_ssh(self) -> None:
+        hr = _load_doc(
+            CLUSTER_ROOT / "infrastructure" / "traefik" / "traefik-helmrelease.yaml",
+            "HelmRelease",
+            "traefik",
+        )
+        ports: dict[str, Any] = hr["spec"]["values"]["ports"]
+        mail_ports = sorted(name for name in ports if name.startswith("mail-"))
+        self.assertEqual(mail_ports, [], f"dead mail-* Traefik entryPoints remain: {mail_ports}")
+        self.assertEqual(
+            ports.get("forgejo-ssh"),
+            {
+                "port": 8022,
+                "expose": {"default": True},
+                "exposedPort": 22,
+                "protocol": "TCP",
+            },
+        )
+
+    def test_all_helm_repositories_are_referenced(self) -> None:
+        repos_file = CLUSTER_ROOT / "sources" / "helm-repositories.yaml"
+        declared = {
+            str(doc["metadata"]["name"])
+            for doc in yaml.safe_load_all(repos_file.read_text(encoding="utf-8"))
+            if isinstance(doc, dict) and doc.get("kind") == "HelmRepository"
+        }
+        referenced = _collect_helm_repo_refs(CLUSTER_ROOT)
+        unused = sorted(declared - referenced)
+        self.assertEqual(unused, [], f"unused HelmRepository entries remain: {unused}")
+
+    def test_orphaned_lldap_data_pvc_removed(self) -> None:
+        pvcs_file = CLUSTER_ROOT / "releases" / "apps" / "pvcs.yaml"
+        pvc_names = [
+            str(doc["metadata"]["name"])
+            for doc in yaml.safe_load_all(pvcs_file.read_text(encoding="utf-8"))
+            if isinstance(doc, dict) and doc.get("kind") == "PersistentVolumeClaim"
+        ]
+        self.assertNotIn("lldap-data", pvc_names)
+
+    def test_zot_manifest_excludes_helm_docs_table(self) -> None:
+        zot_text = (CLUSTER_ROOT / "releases" / "apps" / "zot.yaml").read_text(encoding="utf-8")
+        self.assertNotIn("helm-docs", zot_text)
+        self.assertNotIn("## Values", zot_text)
+        self.assertNotIn("| Key | Type | Default | Description |", zot_text)
+
+    def test_redundant_fields_and_commit_template_typo_cleaned(self) -> None:
+        forgesync = _load_doc(
+            CLUSTER_ROOT / "releases" / "apps" / "forgesync.yaml",
+            "HelmRelease",
+            "forgesync",
+        )
+        self.assertNotIn("upgrade", forgesync["spec"])
+
+        supersync = _load_doc(
+            CLUSTER_ROOT / "releases" / "apps" / "supersync.yaml",
+            "HelmRelease",
+            "supersync",
+        )
+        self.assertNotIn("suspend", supersync["spec"])
+
+        releases_ks = _load_doc(
+            CLUSTER_ROOT / "kustomizations" / "stages.yaml",
+            "Kustomization",
+            "releases",
+        )
+        self.assertNotIn("postBuild", releases_ks["spec"])
+
+        image_auto = _load_doc(
+            CLUSTER_ROOT / "sources" / "image-update-automation.yaml",
+            "ImageUpdateAutomation",
+            "flux-system",
+        )
+        template = image_auto["spec"]["git"]["commit"]["messageTemplate"]
+        self.assertEqual(template, "chore(ci): update image tags [bot]")
+
+
+if __name__ == "__main__":
+    unittest.main()
