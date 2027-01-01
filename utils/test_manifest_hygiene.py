@@ -9,17 +9,10 @@ from typing import Any
 
 import yaml
 
+from manifest_test_helpers import load_doc
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CLUSTER_ROOT = REPO_ROOT / "clusters" / "my-cluster"
-
-
-def _load_doc(path: Path, kind: str, name: str) -> dict[str, Any]:
-    docs = [d for d in yaml.safe_load_all(path.read_text(encoding="utf-8")) if isinstance(d, dict)]
-    for doc in docs:
-        meta = doc.get("metadata")
-        if doc.get("kind") == kind and isinstance(meta, dict) and meta.get("name") == name:
-            return doc
-    raise AssertionError(f"Resource {kind}/{name} not found in {path}")
 
 
 def _resource_names(path: Path, kind: str) -> set[str]:
@@ -58,7 +51,7 @@ def _collect_helm_repo_refs(root: Path) -> set[str]:
 
 class ManifestHygieneTests(unittest.TestCase):
     def test_traefik_has_no_mail_entrypoints_and_keeps_forgejo_ssh(self) -> None:
-        hr = _load_doc(
+        hr = load_doc(
             CLUSTER_ROOT / "infrastructure" / "traefik" / "traefik-helmrelease.yaml",
             "HelmRelease",
             "traefik",
@@ -87,14 +80,14 @@ class ManifestHygieneTests(unittest.TestCase):
         self.assertEqual(unused, [], f"unused HelmRepository entries remain: {unused}")
 
     def test_lldap_data_pvc_retained_and_wired_to_longhorn_low(self) -> None:
-        pvc = _load_doc(
+        pvc = load_doc(
             CLUSTER_ROOT / "releases" / "apps" / "pvcs.yaml",
             "PersistentVolumeClaim",
             "lldap-data",
         )
         self.assertEqual(pvc["spec"].get("storageClassName"), "longhorn-low")
 
-        lldap_hr = _load_doc(
+        lldap_hr = load_doc(
             CLUSTER_ROOT / "releases" / "apps" / "lldap.yaml",
             "HelmRelease",
             "lldap",
@@ -108,27 +101,71 @@ class ManifestHygieneTests(unittest.TestCase):
         self.assertEqual(storage_class, "longhorn-low")
 
     def test_zot_manifest_excludes_helm_docs_table(self) -> None:
-        zot_text = (CLUSTER_ROOT / "releases" / "apps" / "zot.yaml").read_text(encoding="utf-8")
+        zot_path = CLUSTER_ROOT / "releases" / "apps" / "zot.yaml"
+        zot_text = zot_path.read_text(encoding="utf-8")
         self.assertNotIn("helm-docs", zot_text)
         self.assertNotIn("## Values", zot_text)
         self.assertNotIn("| Key | Type | Default | Description |", zot_text)
+        self.assertNotIn("nginx.ingress.kubernetes.io", zot_text)
+
+        hr = load_doc(zot_path, "HelmRelease", "zot")
+        values = hr["spec"]["values"]
+        for dead_key in (
+            "httproute",
+            "listenerset",
+            "serviceHeadless",
+            "authHeader",
+            "extraVolumeMounts",
+            "extraVolumes",
+            "initContainers",
+            "extraContainers",
+            "extraArgs",
+            "podAnnotations",
+            "podLabels",
+            "deploymentAnnotations",
+            "priorityClassName",
+            "dnsConfig",
+        ):
+            self.assertNotIn(dead_key, values, f"dead no-op key {dead_key!r} remains in zot.yaml")
+        for dead_svc_key in (
+            "internalTrafficPolicy",
+            "externalTrafficPolicy",
+            "trafficDistribution",
+        ):
+            self.assertNotIn(dead_svc_key, values["service"])
+        self.assertNotIn("annotations", values["serviceAccount"])
+        self.assertNotIn("name", values["serviceAccount"])
+        self.assertNotIn("annotations", values["ingress"])
+        self.assertIn("secretFiles", values)
+        self.assertIsNone(values["secretFiles"])
+        self.assertFalse(values["mountSecret"])
+        self.assertEqual(len(values["externalSecrets"]), 3)
+        self.assertTrue(values["persistence"])
+        self.assertTrue(values["metrics"]["enabled"])
+        self.assertTrue(values["ingress"]["enabled"])
+
+    def test_namespaces_has_no_commented_duplicate_database_block(self) -> None:
+        ns_path = CLUSTER_ROOT / "infrastructure" / "namespaces" / "namespaces.yaml"
+        ns_text = ns_path.read_text(encoding="utf-8")
+        self.assertNotIn("#   name: database", ns_text)
+        load_doc(ns_path, "Namespace", "database")
 
     def test_redundant_flux_fields_removed(self) -> None:
-        forgesync = _load_doc(
+        forgesync = load_doc(
             CLUSTER_ROOT / "releases" / "apps" / "forgesync.yaml",
             "HelmRelease",
             "forgesync",
         )
         self.assertNotIn("upgrade", forgesync["spec"])
 
-        supersync = _load_doc(
+        supersync = load_doc(
             CLUSTER_ROOT / "releases" / "apps" / "supersync.yaml",
             "HelmRelease",
             "supersync",
         )
         self.assertNotIn("suspend", supersync["spec"])
 
-        releases_ks = _load_doc(
+        releases_ks = load_doc(
             CLUSTER_ROOT / "kustomizations" / "stages.yaml",
             "Kustomization",
             "releases",
@@ -136,7 +173,7 @@ class ManifestHygieneTests(unittest.TestCase):
         self.assertNotIn("postBuild", releases_ks["spec"])
 
     def test_image_update_commit_template_typo_fixed(self) -> None:
-        image_auto = _load_doc(
+        image_auto = load_doc(
             CLUSTER_ROOT / "sources" / "image-update-automation.yaml",
             "ImageUpdateAutomation",
             "flux-system",
@@ -145,7 +182,7 @@ class ManifestHygieneTests(unittest.TestCase):
         self.assertEqual(template, "chore(ci): update image tags [bot]")
 
     def test_forgesync_uses_zot_image_and_target_scoped_env(self) -> None:
-        hr = _load_doc(
+        hr = load_doc(
             CLUSTER_ROOT / "releases" / "apps" / "forgesync.yaml",
             "HelmRelease",
             "forgesync",
@@ -160,7 +197,7 @@ class ManifestHygieneTests(unittest.TestCase):
     def test_forgejo_injects_db_password_via_subchart_config_and_drops_dead_extra_env(
         self,
     ) -> None:
-        hr = _load_doc(
+        hr = load_doc(
             CLUSTER_ROOT / "releases" / "apps" / "forgejo.yaml",
             "HelmRelease",
             "forgejo",
@@ -182,14 +219,14 @@ class ManifestHygieneTests(unittest.TestCase):
         )
 
     def test_lldap_and_locust_drop_dead_top_level_extra_env(self) -> None:
-        lldap_hr = _load_doc(
+        lldap_hr = load_doc(
             CLUSTER_ROOT / "releases" / "apps" / "lldap.yaml",
             "HelmRelease",
             "lldap",
         )
         self.assertNotIn("extraEnv", lldap_hr["spec"]["values"])
 
-        locust_hr = _load_doc(
+        locust_hr = load_doc(
             CLUSTER_ROOT / "releases" / "apps" / "locust.yaml",
             "HelmRelease",
             "locust",

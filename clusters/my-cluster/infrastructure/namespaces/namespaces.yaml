@@ -41,13 +41,6 @@ metadata:
   labels:
     name: messaging
     pod-security.kubernetes.io/enforce: baseline
-# ---
-# apiVersion: v1
-# kind: Namespace
-# metadata:
-#   name: database
-#   labels:
-#     pod-security.kubernetes.io/enforce: restricted
 ---
 apiVersion: v1
 kind: Namespace

@@ -7,9 +7,8 @@ import json
 import re
 import unittest
 from pathlib import Path
-from typing import Any
 
-import yaml
+from manifest_test_helpers import load_doc, load_first_kind
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CLUSTER_ROOT = REPO_ROOT / "clusters" / "my-cluster"
@@ -30,27 +29,10 @@ EXPECTED_PINNED_HELM_RELEASES = (
 )
 
 
-def _load_doc(path: Path, kind: str, name: str) -> dict[str, Any]:
-    docs = [d for d in yaml.safe_load_all(path.read_text(encoding="utf-8")) if isinstance(d, dict)]
-    for doc in docs:
-        meta = doc.get("metadata")
-        if doc.get("kind") == kind and isinstance(meta, dict) and meta.get("name") == name:
-            return doc
-    raise AssertionError(f"Resource {kind}/{name} not found in {path}")
-
-
-def _load_first_kind(path: Path, kind: str) -> dict[str, Any]:
-    docs = [d for d in yaml.safe_load_all(path.read_text(encoding="utf-8")) if isinstance(d, dict)]
-    for doc in docs:
-        if doc.get("kind") == kind:
-            return doc
-    raise AssertionError(f"Resource kind {kind} not found in {path}")
-
-
 class SupplyChainHardeningTests(unittest.TestCase):
     def test_helm_releases_pin_exact_chart_version(self) -> None:
         for path in EXPECTED_PINNED_HELM_RELEASES:
-            doc = _load_first_kind(path, "HelmRelease")
+            doc = load_first_kind(path, "HelmRelease")
             version = doc.get("spec", {}).get("chart", {}).get("spec", {}).get("version")
             self.assertIsInstance(
                 version,
@@ -65,7 +47,7 @@ class SupplyChainHardeningTests(unittest.TestCase):
             )
 
     def test_flux_operator_ocirepository_pins_exact_tag(self) -> None:
-        oci = _load_doc(
+        oci = load_doc(
             CLUSTER_ROOT / "infrastructure" / "flux-operator.yaml",
             "OCIRepository",
             "flux-operator",
@@ -81,7 +63,7 @@ class SupplyChainHardeningTests(unittest.TestCase):
         self.assertRegex(tag, EXACT_SEMVER_RE, f"unexpected flux-operator ref.tag: {tag!r}")
 
     def test_supersync_pins_release_tag_with_if_not_present(self) -> None:
-        hr = _load_doc(APPS_DIR / "supersync.yaml", "HelmRelease", "supersync")
+        hr = load_doc(APPS_DIR / "supersync.yaml", "HelmRelease", "supersync")
         image = hr.get("spec", {}).get("values", {}).get("image", {})
         self.assertEqual(image.get("pullPolicy"), "IfNotPresent")
         tag = image.get("tag")
@@ -93,7 +75,7 @@ class SupplyChainHardeningTests(unittest.TestCase):
         )
 
     def test_forgejo_runner_narrows_valid_volumes_and_drops_ubuntu_latest_label(self) -> None:
-        hr = _load_doc(APPS_DIR / "forgejo-runner.yaml", "HelmRelease", "forgejo-runner")
+        hr = load_doc(APPS_DIR / "forgejo-runner.yaml", "HelmRelease", "forgejo-runner")
         file_cfg = (
             hr.get("spec", {})
             .get("values", {})
