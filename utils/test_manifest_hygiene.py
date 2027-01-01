@@ -23,6 +23,18 @@ def _resource_names(path: Path, kind: str) -> set[str]:
     }
 
 
+def _authelia_access_control_rules() -> list[dict[str, Any]]:
+    authelia_hr = load_doc(
+        CLUSTER_ROOT / "releases" / "apps" / "authelia.yaml",
+        "HelmRelease",
+        "authelia",
+    )
+    rules: list[dict[str, Any]] = authelia_hr["spec"]["values"]["configMap"]["access_control"][
+        "rules"
+    ]
+    return rules
+
+
 def _collect_helm_repo_refs(root: Path) -> set[str]:
     refs: set[str] = set()
 
@@ -308,14 +320,7 @@ class ManifestHygieneTests(unittest.TestCase):
             "Longhorn UI IngressRoute must keep mtls-strict TLS options",
         )
 
-        authelia_hr = load_doc(
-            CLUSTER_ROOT / "releases" / "apps" / "authelia.yaml",
-            "HelmRelease",
-            "authelia",
-        )
-        rules: list[dict[str, Any]] = authelia_hr["spec"]["values"]["configMap"]["access_control"][
-            "rules"
-        ]
+        rules = _authelia_access_control_rules()
         longhorn_policies = [
             rule.get("policy")
             for rule in rules
@@ -328,15 +333,7 @@ class ManifestHygieneTests(unittest.TestCase):
         )
 
     def test_authelia_omits_dead_prometheus_and_loki_rules(self) -> None:
-        authelia_hr = load_doc(
-            CLUSTER_ROOT / "releases" / "apps" / "authelia.yaml",
-            "HelmRelease",
-            "authelia",
-        )
-        rules: list[dict[str, Any]] = authelia_hr["spec"]["values"]["configMap"]["access_control"][
-            "rules"
-        ]
-        domains = [d for rule in rules for d in rule.get("domain", [])]
+        domains = [d for rule in _authelia_access_control_rules() for d in rule.get("domain", [])]
         for dead_domain in ("prometheus.xinfra.ru", "loki.xinfra.ru"):
             self.assertNotIn(
                 dead_domain,
