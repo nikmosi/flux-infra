@@ -13,8 +13,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import check_history_gate
+from manifest_test_helpers import REPO_ROOT
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
 GATE_SCRIPT = REPO_ROOT / "utils" / "check_history_gate.py"
 
 

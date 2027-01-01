@@ -15,7 +15,8 @@ from typing import Any
 
 import yaml
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+from manifest_test_helpers import REPO_ROOT
+
 GUARDRAIL_SCRIPT = REPO_ROOT / "scripts" / "check-secret-guardrails.sh"
 VALIDATE_RENDERED_SCRIPT = REPO_ROOT / "scripts" / "validate-rendered.sh"
 VALIDATE_KUBERNETES_SCRIPT = REPO_ROOT / "scripts" / "validate-kubernetes.sh"

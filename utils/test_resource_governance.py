@@ -4,15 +4,11 @@
 from __future__ import annotations
 
 import unittest
-from pathlib import Path
 from typing import Any
 
 import yaml
 
-from manifest_test_helpers import load_doc
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-APPS_DIR = REPO_ROOT / "clusters" / "my-cluster" / "releases" / "apps"
+from manifest_test_helpers import APPS_DIR, load_doc
 
 
 class ResourceGovernanceTests(unittest.TestCase):

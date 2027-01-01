@@ -4,21 +4,15 @@
 from __future__ import annotations
 
 import unittest
-from pathlib import Path
 from typing import Any
 
-from manifest_test_helpers import load_doc
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-RELEASES_ROOT = REPO_ROOT / "clusters" / "my-cluster" / "releases"
-APPS_ROOT = RELEASES_ROOT / "apps"
-OPERATORS_ROOT = RELEASES_ROOT / "operators"
+from manifest_test_helpers import APPS_DIR, OPERATORS_DIR, load_doc
 
 
 class ObservabilityHardeningTests(unittest.TestCase):
     def test_prometheus_prefers_acemagic_via_soft_node_affinity(self) -> None:
         hr = load_doc(
-            OPERATORS_ROOT / "kube-prometheus-stack.yaml",
+            OPERATORS_DIR / "kube-prometheus-stack.yaml",
             "HelmRelease",
             "kube-prometheus-stack",
         )
@@ -59,7 +53,7 @@ class ObservabilityHardeningTests(unittest.TestCase):
         )
 
     def test_loki_disables_external_ingress(self) -> None:
-        hr = load_doc(APPS_ROOT / "loki.yaml", "HelmRelease", "loki")
+        hr = load_doc(APPS_DIR / "loki.yaml", "HelmRelease", "loki")
         ingress: dict[str, Any] = hr["spec"]["values"].get("ingress", {})
         self.assertIs(
             ingress.get("enabled"),
@@ -70,7 +64,7 @@ class ObservabilityHardeningTests(unittest.TestCase):
         self.assertNotIn("tls", ingress)
 
     def test_goldilocks_disables_vpa_admission_controller(self) -> None:
-        hr = load_doc(APPS_ROOT / "goldilocks.yaml", "HelmRelease", "goldilocks")
+        hr = load_doc(APPS_DIR / "goldilocks.yaml", "HelmRelease", "goldilocks")
         vpa: dict[str, Any] = hr["spec"]["values"]["vpa"]
         admission_controller: dict[str, Any] = vpa.get("admissionController", {})
         self.assertIs(

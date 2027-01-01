@@ -7,19 +7,14 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-import yaml
-
-from manifest_test_helpers import load_doc
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-CLUSTER_ROOT = REPO_ROOT / "clusters" / "my-cluster"
+from manifest_test_helpers import CLUSTER_ROOT, load_doc, load_docs
 
 
 def _resource_names(path: Path, kind: str) -> set[str]:
     return {
         str(doc["metadata"]["name"])
-        for doc in yaml.safe_load_all(path.read_text(encoding="utf-8"))
-        if isinstance(doc, dict) and doc.get("kind") == kind
+        for doc in load_docs(path)
+        if doc.get("kind") == kind
     }
 
 
@@ -56,7 +51,7 @@ def _collect_helm_repo_refs(root: Path) -> set[str]:
     for path in sorted(root.rglob("*.yaml")):
         if path.name.endswith(".enc.yaml"):
             continue
-        for doc in yaml.safe_load_all(path.read_text(encoding="utf-8")):
+        for doc in load_docs(path):
             walk(doc)
     return refs
 
@@ -252,11 +247,7 @@ class ManifestHygieneTests(unittest.TestCase):
 
     def test_authelia_single_chart_ingressroute_and_no_unused_ntfy(self) -> None:
         authelia_path = CLUSTER_ROOT / "releases" / "apps" / "authelia.yaml"
-        docs = [
-            d
-            for d in yaml.safe_load_all(authelia_path.read_text(encoding="utf-8"))
-            if isinstance(d, dict)
-        ]
+        docs = load_docs(authelia_path)
         self.assertEqual(
             [d.get("kind") for d in docs],
             ["HelmRelease"],

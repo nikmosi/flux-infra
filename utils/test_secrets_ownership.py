@@ -3,16 +3,14 @@
 
 from __future__ import annotations
 
-import subprocess
 import unittest
 from pathlib import Path
 from typing import Any
 
-import yaml
+from manifest_test_helpers import APPS_DIR, CLUSTER_ROOT, load_docs, render_kustomize
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-SECRETS_DIR = REPO_ROOT / "clusters" / "my-cluster" / "secrets"
-MCP_DIR = REPO_ROOT / "clusters" / "my-cluster" / "releases" / "apps" / "mcp"
+SECRETS_DIR = CLUSTER_ROOT / "secrets"
+MCP_DIR = APPS_DIR / "mcp"
 
 CONTROLLER_MANAGED_SECRETS = {
     ("networking", "cert-manager-webhook-ca"),
@@ -34,8 +32,8 @@ CONTROLLER_MANAGED_SECRETS = {
 def _collect_secret_manifests() -> dict[tuple[str, str], tuple[Path, dict[str, Any]]]:
     secrets: dict[tuple[str, str], tuple[Path, dict[str, Any]]] = {}
     for path in sorted(SECRETS_DIR.glob("*.yaml")):
-        for doc in yaml.safe_load_all(path.read_text(encoding="utf-8")):
-            if not isinstance(doc, dict) or doc.get("kind") != "Secret":
+        for doc in load_docs(path):
+            if doc.get("kind") != "Secret":
                 continue
             meta = doc.get("metadata")
             if not isinstance(meta, dict):
@@ -54,17 +52,8 @@ def _collect_mcp_secret_refs() -> tuple[set[str], dict[tuple[str, str], set[str]
             continue
         if not (overlay / "kustomization.yaml").exists():
             continue
-        result = subprocess.run(
-            ["kustomize", "build", str(overlay)],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if result.returncode != 0:
-            raise AssertionError(f"kustomize build {overlay} failed:\n{result.stderr}")
-        for doc in yaml.safe_load_all(result.stdout):
-            if not isinstance(doc, dict) or doc.get("kind") != "Deployment":
+        for doc in render_kustomize(overlay):
+            if doc.get("kind") != "Deployment":
                 continue
             meta = doc.get("metadata", {})
             ns = str(meta.get("namespace", ""))
