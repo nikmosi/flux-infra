@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import unittest
 from pathlib import Path
@@ -118,6 +119,17 @@ class SupplyChainHardeningTests(unittest.TestCase):
             "forgejo-runner valid_volumes must be narrowed to "
             f"['/var/run/docker.sock'], got {valid_volumes!r}",
         )
+
+    def test_renovate_flux_manager_scans_cluster_manifests(self) -> None:
+        cfg = json.loads((REPO_ROOT / "renovate.json").read_text(encoding="utf-8"))
+        patterns = cfg.get("flux", {}).get("managerFilePatterns", [])
+        self.assertTrue(patterns, "renovate.json must configure flux.managerFilePatterns")
+        sample = "clusters/my-cluster/releases/reflector.yaml"
+        self.assertTrue(
+            any(re.search(p.strip("/"), sample) for p in patterns if isinstance(p, str)),
+            f"flux.managerFilePatterns {patterns!r} must match {sample!r}",
+        )
+        self.assertIn("**/*.enc.yaml", cfg.get("ignorePaths", []))
 
 
 if __name__ == "__main__":
