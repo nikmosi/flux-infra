@@ -157,6 +157,26 @@ class HistoryGateTests(unittest.TestCase):
         res = _run_gate(self.repo)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
+    def test_rejects_sops_secret_with_non_mapping_data_section(self) -> None:
+        (self.repo / "non-mapping-data.enc.yaml").write_text(
+            "apiVersion: v1\n"
+            "kind: Secret\n"
+            "metadata:\n"
+            "  name: non-mapping-data\n"
+            "data:\n"
+            "  - plaintext-list-entry\n"
+            "sops:\n"
+            "  version: 3.13.1\n",
+            encoding="utf-8",
+        )
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "feat: add sops secret with list data")
+
+        res = _run_gate(self.repo)
+        combined = res.stdout + res.stderr
+        self.assertNotEqual(res.returncode, 0, combined)
+        self.assertIn("non-mapping-data.enc.yaml", combined)
+
     def test_rejects_historical_unencrypted_last_applied_configuration(self) -> None:
         secret_file = self.repo / "secret.enc.yaml"
         secret_file.write_text(
