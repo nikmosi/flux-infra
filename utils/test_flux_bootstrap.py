@@ -24,6 +24,22 @@ EXPECTED_CLUSTER_TRAEFIK_CRS = {
     ("TLSOption", "networking", "mtls-strict"),
     ("IngressRoute", "flux-system", "flux-web-ui"),
 }
+PLATFORM_OPERATOR_RELEASES = {
+    ("database", "cnpg"),
+    ("longhorn-system", "longhorn"),
+    ("monitoring", "kube-prometheus-stack"),
+}
+PLATFORM_OPERATOR_CR_KINDS = {
+    "Cluster",
+    "Database",
+    "ScheduledBackup",
+    "BackupTarget",
+    "RecurringJob",
+    "PrometheusRule",
+    "ServiceMonitor",
+    "PodMonitor",
+    "IngressRoute",
+}
 
 _DURATION_PART_RE = re.compile(r"(\d+)(h|m|s)")
 
@@ -203,6 +219,108 @@ class FluxColdBootstrapTests(unittest.TestCase):
             ["flux"],
             "FluxInstance/flux must be rendered by root clusters/my-cluster/kustomization.yaml",
         )
+
+    def test_platform_operators_stage_reconciles_before_apps(self) -> None:
+        stages = _load_stages()
+        self.assertIn("platform-operators", stages)
+        operators = stages["platform-operators"]
+        spec = operators["spec"]
+
+        self.assertEqual(spec["path"], "./clusters/my-cluster/releases/operators")
+        self.assertIs(spec.get("wait"), True)
+        self.assertGreaterEqual(
+            _parse_go_duration_seconds(str(spec["timeout"])),
+            1500,
+            "platform-operators timeout must be at least 25m0s",
+        )
+        self.assertTrue(
+            {"sources", "infrastructure", "secrets", "cert-manager-configs"}.issubset(
+                _depends_on(operators)
+            ),
+            "platform-operators missing required stage dependencies: "
+            f"{sorted(_depends_on(operators))}",
+        )
+        substitute_from = spec.get("postBuild", {}).get("substituteFrom", [])
+        self.assertIn({"kind": "ConfigMap", "name": "cluster-settings"}, substitute_from)
+        self.assertIn({"kind": "Secret", "name": "cluster-secrets"}, substitute_from)
+        self.assertIn(
+            "platform-operators",
+            _depends_on(stages["apps"]),
+            "apps stage must depend on platform-operators",
+        )
+
+    def test_platform_operators_owns_crd_operator_helmreleases_without_crs(self) -> None:
+        stages = _load_stages()
+        operator_docs = _render_kustomize(_stage_path(stages["platform-operators"]))
+        app_docs = _render_kustomize(_stage_path(stages["apps"]))
+
+        operator_hrs = {
+            (str(doc["metadata"]["namespace"]), str(doc["metadata"]["name"])): doc
+            for doc in operator_docs
+            if doc.get("kind") == "HelmRelease"
+        }
+        self.assertEqual(set(operator_hrs), PLATFORM_OPERATOR_RELEASES)
+
+        app_hrs = {
+            (str(doc["metadata"]["namespace"]), str(doc["metadata"]["name"]))
+            for doc in app_docs
+            if doc.get("kind") == "HelmRelease"
+        }
+        self.assertEqual(
+            app_hrs & PLATFORM_OPERATOR_RELEASES,
+            set(),
+            "platform operator HelmReleases must not remain in apps: "
+            f"{app_hrs & PLATFORM_OPERATOR_RELEASES}",
+        )
+
+        leaked_crs = [
+            (doc.get("kind"), doc.get("metadata", {}).get("name"))
+            for doc in operator_docs
+            if doc.get("kind") in PLATFORM_OPERATOR_CR_KINDS
+        ]
+        self.assertEqual(
+            leaked_crs,
+            [],
+            f"platform-operators stage must not contain operator CRs: {leaked_crs}",
+        )
+
+        self.assertIn(
+            {"name": "longhorn", "namespace": "longhorn-system"},
+            operator_hrs[("monitoring", "kube-prometheus-stack")]["spec"].get("dependsOn", []),
+        )
+        self.assertIn(
+            {"name": "kube-prometheus-stack", "namespace": "monitoring"},
+            operator_hrs[("database", "cnpg")]["spec"].get("dependsOn", []),
+        )
+
+        for key, hr in operator_hrs.items():
+            spec = hr["spec"]
+            self.assertEqual(
+                spec.get("driftDetection", {}).get("mode"),
+                "enabled",
+                f"{key}: driftDetection must remain enabled",
+            )
+            self.assertEqual(
+                spec.get("install", {}).get("remediation", {}).get("retries"),
+                3,
+                f"{key}: install remediation retries must remain 3",
+            )
+            self.assertEqual(
+                spec.get("upgrade", {}).get("remediation", {}).get("retries"),
+                3,
+                f"{key}: upgrade remediation retries must remain 3",
+            )
+
+    def test_longhorn_helmrelease_interval_is_10m(self) -> None:
+        stages = _load_stages()
+        operator_docs = _render_kustomize(_stage_path(stages["platform-operators"]))
+        longhorn = next(
+            doc
+            for doc in operator_docs
+            if doc.get("kind") == "HelmRelease"
+            and doc.get("metadata", {}).get("name") == "longhorn"
+        )
+        self.assertEqual(longhorn["spec"].get("interval"), "10m")
 
 
 if __name__ == "__main__":

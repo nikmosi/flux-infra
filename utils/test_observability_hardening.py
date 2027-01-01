@@ -10,13 +10,15 @@ from typing import Any
 from manifest_test_helpers import load_doc
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-APPS_ROOT = REPO_ROOT / "clusters" / "my-cluster" / "releases" / "apps"
+RELEASES_ROOT = REPO_ROOT / "clusters" / "my-cluster" / "releases"
+APPS_ROOT = RELEASES_ROOT / "apps"
+OPERATORS_ROOT = RELEASES_ROOT / "operators"
 
 
 class ObservabilityHardeningTests(unittest.TestCase):
     def test_prometheus_prefers_acemagic_via_soft_node_affinity(self) -> None:
         hr = load_doc(
-            APPS_ROOT / "kube-prometheus-stack.yaml",
+            OPERATORS_ROOT / "kube-prometheus-stack.yaml",
             "HelmRelease",
             "kube-prometheus-stack",
         )

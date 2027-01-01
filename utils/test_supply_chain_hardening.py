@@ -13,15 +13,16 @@ from manifest_test_helpers import load_doc, load_first_kind
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CLUSTER_ROOT = REPO_ROOT / "clusters" / "my-cluster"
 APPS_DIR = CLUSTER_ROOT / "releases" / "apps"
+OPERATORS_DIR = CLUSTER_ROOT / "releases" / "operators"
 
 EXACT_SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 RELEASE_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+$")
 
 EXPECTED_PINNED_HELM_RELEASES = (
     CLUSTER_ROOT / "releases" / "reflector.yaml",
+    OPERATORS_DIR / "kube-prometheus-stack.yaml",
     APPS_DIR / "alloy.yaml",
     APPS_DIR / "forgejo-runner.yaml",
-    APPS_DIR / "kube-prometheus-stack.yaml",
     APPS_DIR / "loki.yaml",
     APPS_DIR / "pgadmin.yaml",
     APPS_DIR / "renovate.yaml",

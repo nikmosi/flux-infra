@@ -18,7 +18,8 @@ clusters/my-cluster/
 │   └── flux-operator.yaml              # Flux Operator (OCIRepository + HelmRelease)
 ├── sources/                            # Source CRDs (helm-repositories.yaml, git-repositories, image-automation)
 ├── releases/                           # Базовые инфраструктурные HelmReleases (cert-manager, reflector)
-│   └── apps/                           # HelmRelease приложений, IngressRoutes и единый pvcs.yaml
+│   ├── operators/                      # Платформенные операторы с CRD (longhorn, kube-prometheus-stack, cnpg)
+│   └── apps/                           # HelmRelease приложений, CR операторов, IngressRoutes и единый pvcs.yaml
 ├── kustomizations/                     # Flux Kustomization CRD (stages.yaml)
 └── secrets/                            # SOPS-encrypted secrets (*.enc.yaml)
 ```
@@ -32,8 +33,9 @@ clusters/my-cluster/
 5. `traefik-configs` — Traefik Middleware, TLSOption (`mtls-strict`) и IngressRoute для Flux Web UI (`dependsOn: infrastructure, secrets`)
 6. `cert-manager-configs` — ClusterIssuer и wildcard certificate (`dependsOn: releases, secrets`)
 7. `rabbitmq-operators` — операторы RabbitMQ (`dependsOn: releases`)
-8. `apps` — HelmRelease приложений и pvcs (`dependsOn: secrets, traefik-configs, cert-manager-configs, rabbitmq-operators`)
-9. `flux-private` — приватный оверлей (`dependsOn: sources, apps`)
+8. `platform-operators` — платформенные операторы с CRD: `longhorn`, `kube-prometheus-stack`, `cnpg` (`dependsOn: sources, infrastructure, secrets, cert-manager-configs`, `timeout: 25m0s`)
+9. `apps` — HelmRelease приложений, CR операторов и pvcs (`dependsOn: secrets, traefik-configs, cert-manager-configs, rabbitmq-operators, platform-operators`)
+10. `flux-private` — приватный оверлей (`dependsOn: sources, apps`)
 
 ## Добавление нового HelmRelease
 

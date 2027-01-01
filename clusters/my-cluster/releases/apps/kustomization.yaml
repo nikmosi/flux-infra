@@ -17,7 +17,7 @@ resources:
 - mcp/grep-mcp
 - homebox.yaml
 - mcp/homebox-mcp
-- kube-prometheus-stack.yaml
+- grafana-ingressroute.yaml
 - lldap.yaml
 - locust.yaml
 - loki-datasource.yaml

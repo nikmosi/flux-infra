@@ -1,0 +1,35 @@
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: longhorn
+  namespace: longhorn-system
+spec:
+  chart:
+    spec:
+      chart: longhorn
+      reconcileStrategy: ChartVersion
+      sourceRef:
+        kind: HelmRepository
+        name: longhorn
+        namespace: flux-system
+      version: 1.12.0
+  interval: 10m
+  install:
+    timeout: 20m0s
+  upgrade:
+    timeout: 20m0s
+  values:
+    ingress:
+      enabled: false
+    persistence:
+      defaultClass: false
+      defaultClassReplicaCount: 3
+    defaultSettings:
+      defaultReplicaCount: 3
+      removeSnapshotsDuringFilesystemTrim: "true"
+      autoCleanupSystemGeneratedSnapshot: "true"
+    defaultBackupStore:
+      backupTarget: s3://${TIMEWEB_S3_BUCKET}@ru-1/
+      backupTargetCredentialSecret: longhorn-backup-secret
+      pollInterval: 300
