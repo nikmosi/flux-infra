@@ -6,6 +6,8 @@ metadata:
   namespace: apps
   labels:
     app.kubernetes.io/name: minecraft
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
 spec:
   accessModes:
     - ReadWriteOnce

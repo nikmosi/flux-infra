@@ -4,6 +4,8 @@ kind: PersistentVolumeClaim
 metadata:
   name: forgejo-storage-rwo
   namespace: developer-tools
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
 spec:
   accessModes:
     - ReadWriteOnce
@@ -17,6 +19,8 @@ kind: PersistentVolumeClaim
 metadata:
   name: data-forgejo-valkey-0
   namespace: developer-tools
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
 spec:
   accessModes:
     - ReadWriteOnce
@@ -30,6 +34,8 @@ kind: PersistentVolumeClaim
 metadata:
   name: zot-pvc-zot-0
   namespace: developer-tools
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
 spec:
   accessModes:
     - ReadWriteOnce
@@ -43,6 +49,8 @@ kind: PersistentVolumeClaim
 metadata:
   name: authelia
   namespace: security
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
 spec:
   accessModes:
     - ReadWriteOnce
@@ -56,6 +64,8 @@ kind: PersistentVolumeClaim
 metadata:
   name: lldap-data
   namespace: security
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
 spec:
   accessModes:
     - ReadWriteOnce
@@ -69,6 +79,8 @@ kind: PersistentVolumeClaim
 metadata:
   name: vaultwarden-data-vaultwarden-0
   namespace: security
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
 spec:
   accessModes:
     - ReadWriteOnce

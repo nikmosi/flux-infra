@@ -4,6 +4,8 @@ kind: RabbitmqCluster
 metadata:
   name: lab-rabbitmq
   namespace: messaging
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
 spec:
   replicas: 1
   image: rabbitmq:4.2-management

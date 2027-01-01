@@ -6,6 +6,8 @@ metadata:
   namespace: apps-upsnap
   labels:
     app.kubernetes.io/name: upsnap
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
 spec:
   accessModes:
     - ReadWriteOnce
