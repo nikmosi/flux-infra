@@ -212,7 +212,7 @@ data:
                 "uid": "${datasource}"
               },
               "editorMode": "code",
-              "expr": "count((longhorn_volume_robustness{pvc_namespace=~\"$namespace\",pvc=~\"$pvc\",volume=~\"$pv_name\"} == 1) or (longhorn_volume_robustness{pvc_namespace=~\"$namespace\",pvc=~\"$pvc\",robustness=\"healthy\",volume=~\"$pv_name\"} == 1)) OR on() vector(0)",
+              "expr": "count(longhorn_volume_robustness{pvc_namespace=~\"$namespace\",pvc=~\"$pvc\",state=\"healthy\",volume=~\"$pv_name\"} == 1) OR on() vector(0)",
               "range": true,
               "refId": "A"
             }
@@ -276,7 +276,7 @@ data:
                 "uid": "${datasource}"
               },
               "editorMode": "code",
-              "expr": "count((longhorn_volume_robustness{pvc_namespace=~\"$namespace\",pvc=~\"$pvc\",volume=~\"$pv_name\"} == 2) or (longhorn_volume_robustness{pvc_namespace=~\"$namespace\",pvc=~\"$pvc\",robustness=\"degraded\",volume=~\"$pv_name\"} == 1)) OR on() vector(0)",
+              "expr": "count(longhorn_volume_robustness{pvc_namespace=~\"$namespace\",pvc=~\"$pvc\",state=\"degraded\",volume=~\"$pv_name\"} == 1) OR on() vector(0)",
               "range": true,
               "refId": "A"
             }
@@ -340,7 +340,7 @@ data:
                 "uid": "${datasource}"
               },
               "editorMode": "code",
-              "expr": "count((longhorn_volume_robustness{pvc_namespace=~\"$namespace\",pvc=~\"$pvc\",volume=~\"$pv_name\"} == 3) or (longhorn_volume_robustness{pvc_namespace=~\"$namespace\",pvc=~\"$pvc\",robustness=\"faulted\",volume=~\"$pv_name\"} == 1)) OR on() vector(0)",
+              "expr": "count(longhorn_volume_robustness{pvc_namespace=~\"$namespace\",pvc=~\"$pvc\",state=\"faulted\",volume=~\"$pv_name\"} == 1) OR on() vector(0)",
               "range": true,
               "refId": "A"
             }

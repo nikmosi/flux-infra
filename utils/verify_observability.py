@@ -25,6 +25,11 @@ LONGHORN_REQUIRED_EXPRS = (
     ("longhorn_volume_actual_size_bytes",),
     ("longhorn_volume_capacity_bytes",),
 )
+LONGHORN_ROBUSTNESS_PANEL_STATES: dict[str, str] = {
+    "Healthy Volumes": "healthy",
+    "Degraded Volumes": "degraded",
+    "Fault Volumes": "faulted",
+}
 
 
 def _iter_manifest_files(repo_root: Path) -> list[Path]:
@@ -154,6 +159,26 @@ def _check_longhorn_dashboard(
 
     if 'count(longhorn_node_status{condition="allowScheduling"}==0)' in all_exprs:
         errors.append(f"{label}: contains buggy schedulable nodes subtraction formula")
+
+    for title, expected_state in LONGHORN_ROBUSTNESS_PANEL_STATES.items():
+        matching_panels = [p for p in all_panels if p.get("title") == title]
+        if not matching_panels:
+            errors.append(f"{label}: missing required robustness panel '{title}'")
+            continue
+        panel_exprs = _collect_all_exprs(matching_panels)
+        if "robustness=" in panel_exprs:
+            errors.append(
+                f"{label}: panel '{title}' uses legacy 'robustness=' label instead of 'state='"
+            )
+        if (
+            "longhorn_volume_robustness" not in panel_exprs
+            or f'state="{expected_state}"' not in panel_exprs
+            or "== 1" not in panel_exprs
+        ):
+            errors.append(
+                f"{label}: panel '{title}' must query longhorn_volume_robustness "
+                f'with state="{expected_state}" matching == 1'
+            )
 
     for panel in top_panels:
         if panel.get("type") == "stat":

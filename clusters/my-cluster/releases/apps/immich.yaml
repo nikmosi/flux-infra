@@ -95,13 +95,13 @@ spec:
                 capabilities:
                   drop:
                     - ALL
-      resources:
-        requests:
-          cpu: 100m
-          memory: 512Mi
-        limits:
-          cpu: 1000m
-          memory: 2Gi
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 512Mi
+                limits:
+                  cpu: 1000m
+                  memory: 2Gi
       ingress:
         main:
           enabled: true
@@ -165,13 +165,13 @@ spec:
                 capabilities:
                   drop:
                     - ALL
-      resources:
-        requests:
-          cpu: 200m
-          memory: 512Mi
-        limits:
-          cpu: 1500m
-          memory: 2Gi
+              resources:
+                requests:
+                  cpu: 200m
+                  memory: 512Mi
+                limits:
+                  cpu: 1500m
+                  memory: 2Gi
       persistence:
         cache:
           enabled: true

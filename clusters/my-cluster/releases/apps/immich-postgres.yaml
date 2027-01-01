@@ -45,6 +45,14 @@ spec:
 
   primaryUpdateStrategy: unsupervised
 
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 1000m
+      memory: 2Gi
+
   storage:
     storageClass: longhorn-low
     size: 15Gi
@@ -74,6 +82,7 @@ spec:
     enablePodMonitor: true
 
   backup:
+    retentionPolicy: "30d"
     barmanObjectStore:
       destinationPath: s3://${TIMEWEB_S3_BUCKET}/immich-cnpg
       endpointURL: https://s3.twcstorage.ru
