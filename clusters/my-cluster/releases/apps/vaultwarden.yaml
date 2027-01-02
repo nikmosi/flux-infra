@@ -26,6 +26,8 @@ spec:
       pullPolicy: IfNotPresent
 
     replicas: 1
+    strategy:
+      type: Recreate
 
     serviceAccount:
       create: true
