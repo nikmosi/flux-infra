@@ -12,6 +12,8 @@ spec:
     name: immich-postgres
   name: immich
   login: true
+  # Kept as superuser: pgvecto.rs/Immich migrations may create/alter extensions
+  # outside initdb; verify on the live cluster before dropping superuser.
   superuser: true
   createdb: true
   createrole: true
@@ -95,9 +97,17 @@ spec:
         secretAccessKey:
           name: immich-s3-backup-creds
           key: SECRET_ACCESS_KEY
+        # immich-s3-backup-creds lacks a REGION key; both CNPG clusters share
+        # s3://${TIMEWEB_S3_BUCKET} on Timeweb S3, so reuse cnpg-s3-backup-creds.
+        region:
+          name: cnpg-s3-backup-creds
+          key: REGION
       wal:
         compression: gzip
         maxParallel: 2
+      data:
+        compression: gzip
+        jobs: 2
 
 ---
 apiVersion: postgresql.cnpg.io/v1

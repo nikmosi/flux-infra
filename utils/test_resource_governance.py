@@ -8,7 +8,7 @@ from typing import Any
 
 import yaml
 
-from manifest_test_helpers import APPS_DIR, load_doc
+from manifest_test_helpers import APPS_DIR, CLUSTER_ROOT, OPERATORS_DIR, load_doc
 
 
 class ResourceGovernanceTests(unittest.TestCase):
@@ -53,6 +53,84 @@ class ResourceGovernanceTests(unittest.TestCase):
         immich = load_doc(APPS_DIR / "immich-postgres.yaml", "Cluster", "immich-postgres")
         self._assert_has_cpu_and_memory(immich["spec"].get("resources"), "immich-postgres")
         self.assertEqual(immich["spec"].get("backup", {}).get("retentionPolicy"), "30d")
+
+    def test_immich_postgres_barman_matches_lab_postgres_and_documents_superuser(self) -> None:
+        lab = load_doc(APPS_DIR / "cnpg.yaml", "Cluster", "lab-postgres")
+        immich = load_doc(APPS_DIR / "immich-postgres.yaml", "Cluster", "immich-postgres")
+
+        lab_store = lab["spec"]["backup"]["barmanObjectStore"]
+        immich_store = immich["spec"]["backup"]["barmanObjectStore"]
+
+        self.assertEqual(
+            immich_store.get("s3Credentials", {}).get("region"),
+            lab_store["s3Credentials"]["region"],
+            "immich-postgres must declare s3Credentials.region matching lab-postgres",
+        )
+        self.assertEqual(
+            immich_store.get("wal"),
+            lab_store["wal"],
+            "immich-postgres WAL compression/parallelism must match lab-postgres",
+        )
+        self.assertEqual(
+            immich_store.get("data"),
+            lab_store["data"],
+            "immich-postgres data backup compression/jobs must match lab-postgres",
+        )
+
+        role = load_doc(
+            APPS_DIR / "immich-postgres.yaml",
+            "DatabaseRole",
+            "immich-postgres-role-immich",
+        )
+        if role.get("spec", {}).get("superuser"):
+            text = (APPS_DIR / "immich-postgres.yaml").read_text(encoding="utf-8")
+            self.assertIn(
+                "superuser",
+                "\n".join(line for line in text.splitlines() if line.lstrip().startswith("#")),
+                "immich-postgres superuser: true must be documented with a comment explaining why",
+            )
+
+    def test_flux_operator_has_resources_and_remediation(self) -> None:
+        hr = load_doc(
+            CLUSTER_ROOT / "infrastructure" / "flux-operator.yaml",
+            "HelmRelease",
+            "flux-operator",
+        )
+        spec = hr["spec"]
+        self._assert_has_cpu_and_memory(spec.get("values", {}).get("resources"), "flux-operator")
+        self.assertEqual(
+            spec.get("install", {}).get("remediation", {}).get("retries"),
+            3,
+            "flux-operator must set install.remediation.retries: 3",
+        )
+        self.assertEqual(
+            spec.get("upgrade", {}).get("remediation", {}).get("retries"),
+            3,
+            "flux-operator must set upgrade.remediation.retries: 3",
+        )
+
+    def test_cnpg_operator_cpu_limit_above_100m(self) -> None:
+        hr = load_doc(OPERATORS_DIR / "cnpg.yaml", "HelmRelease", "cnpg")
+        resources = hr["spec"].get("values", {}).get("resources")
+        self._assert_has_cpu_and_memory(resources, "cnpg-operator")
+        cpu_limit = str(resources["limits"]["cpu"])
+        if cpu_limit.endswith("m"):
+            millicores = int(cpu_limit[:-1])
+        else:
+            millicores = int(float(cpu_limit) * 1000)
+        self.assertGreater(
+            millicores,
+            100,
+            f"cnpg operator limits.cpu ({cpu_limit}) must exceed 100m to avoid throttling",
+        )
+
+    def test_forgesync_pins_tag_and_declares_resources(self) -> None:
+        hr = load_doc(APPS_DIR / "forgesync.yaml", "HelmRelease", "forgesync")
+        values = hr["spec"]["values"]
+        tag = values.get("image", {}).get("tag")
+        self.assertIsInstance(tag, str, "forgesync must declare an explicit image.tag string")
+        self.assertRegex(tag, r"^v\d+\.\d+\.\d+$", f"forgesync image.tag must be pinned: {tag!r}")
+        self._assert_has_cpu_and_memory(values.get("resources"), "forgesync")
 
     def test_plane_resources_and_depends_on(self) -> None:
         doc = load_doc(APPS_DIR / "plane.yaml", "HelmRelease", "plane")
