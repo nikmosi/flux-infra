@@ -84,7 +84,7 @@ class MoxMailCoreTests(unittest.TestCase):
     def test_mox_deployment_is_single_replica_recreate_and_restricted_non_root(self) -> None:
         dep = _mox_deployment()
         self.assertEqual(dep["metadata"]["namespace"], "apps")
-        self.assertEqual(dep["spec"]["replicas"], 0)
+        self.assertEqual(dep["spec"]["replicas"], 1)
         self.assertEqual(dep["spec"]["strategy"]["type"], "Recreate")
 
         pod_spec = dep["spec"]["template"]["spec"]
@@ -113,6 +113,8 @@ class MoxMailCoreTests(unittest.TestCase):
         mox = next(c for c in pod_spec["containers"] if c["name"] == "mox")
         _assert_restricted_container(mox)
         self.assertEqual(mox["image"], "r.xmox.nl/mox:v0.0.18")
+        self.assertEqual(mox.get("command"), ["/bin/mox"])
+        self.assertEqual(mox.get("args"), ["-config", "/mox/config/mox.conf", "serve"])
         self.assertEqual(mox["resources"]["requests"]["memory"], "64Mi")
         self.assertEqual(mox["resources"]["limits"]["memory"], "256Mi")
 

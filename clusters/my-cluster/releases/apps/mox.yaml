@@ -142,8 +142,7 @@ metadata:
   annotations:
     kube-score/ignore: "pod-networkpolicy,container-ephemeral-storage-request-and-limit,container-image-pull-policy,pod-probes-identical,container-security-context-user-group-id"
 spec:
-  # Temporarily scaled to 0 (suspended) while fixing startup failure.
-  replicas: 0
+  replicas: 1
   strategy:
     type: Recreate
   selector:
@@ -275,6 +274,8 @@ spec:
             capabilities:
               drop:
                 - ALL
+          command:
+            - /bin/mox
           args:
             - -config
             - /mox/config/mox.conf
