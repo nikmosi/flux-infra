@@ -35,7 +35,7 @@ spec:
     replicaCount: 1
 
     image:
-      pullPolicy: Always
+      pullPolicy: IfNotPresent
 
     extraEnv:
       - name: TZ

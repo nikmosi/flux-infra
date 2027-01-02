@@ -77,7 +77,7 @@ spec:
             capacity: 6
             envs: {}
             labels:
-              - "ubuntu-dind:docker://catthehacker/ubuntu:act-latest"
+              - "ubuntu-dind:docker://catthehacker/ubuntu:act-26.04-20270101"
           container:
             privileged: true
             docker_host: ""

@@ -168,7 +168,7 @@ spec:
         replicas: 1
         retention: 120h
         image:
-          pullPolicy: Always
+          pullPolicy: IfNotPresent
         resources:
           requests:
             cpu: 25m
@@ -198,7 +198,7 @@ spec:
         userKey: admin-user
         passwordKey: admin-password
       image:
-        pullPolicy: Always
+        pullPolicy: IfNotPresent
       containerSecurityContext:
         readOnlyRootFilesystem: true
       envValueFrom:
@@ -281,7 +281,7 @@ spec:
             uid: alertmanager
             handleGrafanaManagedAlerts: false
             implementation: prometheus
-        imagePullPolicy: Always
+        imagePullPolicy: IfNotPresent
         resources:
           requests:
             cpu: 50m
@@ -406,7 +406,7 @@ spec:
     kube-state-metrics:
       releaseLabel: true
       image:
-        pullPolicy: Always
+        pullPolicy: IfNotPresent
       resources:
         requests:
           cpu: 25m
@@ -423,7 +423,7 @@ spec:
       hostPID: true
       hostPort: ""
       image:
-        pullPolicy: Always
+        pullPolicy: IfNotPresent
       resources:
         requests:
           cpu: 25m
@@ -439,7 +439,7 @@ spec:
         patch:
           enabled: true
       image:
-        pullPolicy: Always
+        pullPolicy: IfNotPresent
       resources:
         requests:
           cpu: 50m
@@ -482,7 +482,7 @@ spec:
         scrapeTimeout: 10s
         evaluationInterval: 60s
         image:
-          pullPolicy: Always
+          pullPolicy: IfNotPresent
         # Retention is capped by both time and disk usage; whichever is hit first wins.
         retention: 14d
         retentionSize: 12GiB
