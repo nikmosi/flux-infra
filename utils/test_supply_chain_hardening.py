@@ -98,6 +98,16 @@ class SupplyChainHardeningTests(unittest.TestCase):
             f"supersync image.tag must be a release tag, got {tag!r}",
         )
 
+    def test_forgesync_pins_release_tag(self) -> None:
+        hr = load_doc(APPS_DIR / "forgesync.yaml", "HelmRelease", "forgesync")
+        tag = hr.get("spec", {}).get("values", {}).get("image", {}).get("tag")
+        self.assertIsInstance(tag, str, "forgesync must declare an explicit image.tag string")
+        self.assertRegex(
+            tag,
+            RELEASE_TAG_RE,
+            f"forgesync image.tag must be pinned, got {tag!r}",
+        )
+
     def test_forgejo_runner_narrows_valid_volumes_and_drops_ubuntu_latest_label(self) -> None:
         hr = load_doc(APPS_DIR / "forgejo-runner.yaml", "HelmRelease", "forgejo-runner")
         file_cfg = (

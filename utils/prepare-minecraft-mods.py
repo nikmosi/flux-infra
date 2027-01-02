@@ -28,19 +28,16 @@ from pathlib import Path, PurePosixPath
 # Optional Rich integration for pretty formatting
 try:
     from rich.console import Console
-    from rich.markup import escape as _rich_markup_escape
+    from rich.markup import escape as rich_escape
     from rich.table import Table
 
     HAS_RICH = True
     console = Console()
-
-    def rich_escape(value: str) -> str:
-        return _rich_markup_escape(value)
 except ImportError:
     HAS_RICH = False
     console = None  # type: ignore[assignment]
 
-    def rich_escape(value: str) -> str:
+    def rich_escape(value: str) -> str:  # type: ignore[misc]
         return value
 
 

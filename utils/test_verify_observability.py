@@ -618,6 +618,121 @@ class VerifyObservabilityTests(unittest.TestCase):
                 errors,
             )
 
+    def test_allows_split_valid_inventory_targets_and_rejects_split_eq_per_state(self) -> None:
+        base_panels = [
+            {
+                "id": 1,
+                "type": "stat",
+                "title": "Healthy Volumes",
+                "gridPos": {"x": 0, "y": 1, "w": 3, "h": 3},
+                "targets": [{"expr": 'count(longhorn_volume_robustness{state="healthy"} == 1)'}],
+            },
+            {
+                "id": 2,
+                "type": "stat",
+                "title": "Degraded Volumes",
+                "gridPos": {"x": 3, "y": 1, "w": 3, "h": 3},
+                "targets": [{"expr": 'count(longhorn_volume_robustness{state="degraded"} == 1)'}],
+            },
+            {
+                "id": 3,
+                "type": "stat",
+                "title": "Fault Volumes",
+                "gridPos": {"x": 6, "y": 1, "w": 3, "h": 3},
+                "targets": [{"expr": 'count(longhorn_volume_robustness{state="faulted"} == 1)'}],
+            },
+        ]
+        static_targets = [
+            {"expr": "longhorn_node_storage_capacity_bytes"},
+            {"expr": "longhorn_node_storage_usage_bytes"},
+            {"expr": "longhorn_volume_read_throughput"},
+            {"expr": "longhorn_volume_read_iops"},
+            {"expr": "longhorn_volume_read_latency"},
+            {"expr": "longhorn_volume_actual_size_bytes"},
+            {"expr": "longhorn_volume_capacity_bytes"},
+        ]
+
+        def _check(inventory_targets: list[dict[str, str]]) -> list[str]:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                panels = [
+                    *base_panels,
+                    {
+                        "id": 4,
+                        "type": "table",
+                        "title": "Volume Inventory & Capacity",
+                        "gridPos": {"x": 0, "y": 5, "w": 24, "h": 8},
+                        "targets": [*inventory_targets, *static_targets],
+                    },
+                ]
+                dashboard = {
+                    "title": "Longhorn",
+                    "graphTooltip": 1,
+                    "refresh": "30s",
+                    "templating": {
+                        "list": [
+                            {"name": n}
+                            for n in (
+                                "datasource",
+                                "namespace",
+                                "pvc",
+                                "pv_name",
+                                "recurring_job",
+                                "stale_after",
+                            )
+                        ]
+                    },
+                    "panels": panels,
+                }
+                cm = _valid_dashboard_cm(
+                    "longhorn-grafana-dashboard",
+                    dashboard=dashboard,
+                    filename="longhorn.json",
+                )
+                _write_yaml(root / "clusters/apps/longhorn-dashboard.yaml", cm)
+                _write_yaml(root / "clusters/apps/alerts.yaml", _valid_prometheus_rule())
+                return verify_observability(root)
+
+        valid_errors = _check(
+            [
+                {"refId": "r1", "expr": 'longhorn_volume_robustness{state="healthy"} == 1'},
+                {"refId": "r2", "expr": 'longhorn_volume_robustness{state="degraded"} == 1'},
+                {"refId": "r3", "expr": 'longhorn_volume_robustness{state="faulted"} == 1'},
+                {"refId": "s1", "expr": 'longhorn_volume_state{state="attached"} == 1'},
+                {"refId": "s2", "expr": 'longhorn_volume_state{state="detached"} == 1'},
+            ]
+        )
+        self.assertFalse(
+            any("Volume Inventory & Capacity" in e for e in valid_errors),
+            valid_errors,
+        )
+
+        split_eq_errors = _check(
+            [
+                {"refId": "r1", "expr": 'longhorn_volume_robustness{state="healthy"} == 0'},
+                {"refId": "r1b", "expr": "vector(0) == 1"},
+                {"refId": "r2", "expr": 'longhorn_volume_robustness{state="degraded"} == 1'},
+                {"refId": "r3", "expr": 'longhorn_volume_robustness{state="faulted"} == 1'},
+                {"refId": "s1", "expr": 'longhorn_volume_state{state="attached"} == 0'},
+                {"refId": "s1b", "expr": "vector(0) == 1"},
+                {"refId": "s2", "expr": 'longhorn_volume_state{state="detached"} == 1'},
+            ]
+        )
+        self.assertTrue(
+            any(
+                "Volume Inventory & Capacity" in e and "longhorn_volume_robustness" in e
+                for e in split_eq_errors
+            ),
+            split_eq_errors,
+        )
+        self.assertTrue(
+            any(
+                "Volume Inventory & Capacity" in e and "longhorn_volume_state" in e
+                for e in split_eq_errors
+            ),
+            split_eq_errors,
+        )
+
     def test_catches_unpaired_alertmanager_inhibition_rules(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
