@@ -94,7 +94,7 @@ def _collect_all_panels(panels: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return collected
 
 
-def _collect_all_exprs(panels: list[dict[str, Any]]) -> str:
+def _list_panel_exprs(panels: list[dict[str, Any]]) -> list[str]:
     exprs: list[str] = []
     for panel in panels:
         targets = panel.get("targets")
@@ -102,7 +102,16 @@ def _collect_all_exprs(panels: list[dict[str, Any]]) -> str:
             for target in targets:
                 if isinstance(target, dict) and isinstance(target.get("expr"), str):
                     exprs.append(target["expr"])
-    return " ".join(exprs)
+    return exprs
+
+
+def _collect_all_exprs(panels: list[dict[str, Any]]) -> str:
+    return " ".join(_list_panel_exprs(panels))
+
+
+def _expr_matches_metric_state_eq1(expr: str, metric: str, state: str) -> bool:
+    pattern = rf'\b{re.escape(metric)}\{{[^{{}}]*\bstate="{re.escape(state)}"[^{{}}]*\}}\s*==\s*1'
+    return re.search(pattern, expr) is not None
 
 
 def _is_strict_int(value: Any) -> bool:
@@ -234,15 +243,14 @@ def _check_longhorn_dashboard(
         if not matching_panels:
             errors.append(f"{label}: missing required robustness panel '{title}'")
             continue
-        panel_exprs = _collect_all_exprs(matching_panels)
-        if "robustness=" in panel_exprs:
+        panel_exprs = _list_panel_exprs(matching_panels)
+        if any("robustness=" in expr for expr in panel_exprs):
             errors.append(
                 f"{label}: panel '{title}' uses legacy 'robustness=' label instead of 'state='"
             )
-        if (
-            "longhorn_volume_robustness" not in panel_exprs
-            or f'state="{expected_state}"' not in panel_exprs
-            or "== 1" not in panel_exprs
+        if not any(
+            _expr_matches_metric_state_eq1(expr, "longhorn_volume_robustness", expected_state)
+            for expr in panel_exprs
         ):
             errors.append(
                 f"{label}: panel '{title}' must query longhorn_volume_robustness "
@@ -254,18 +262,15 @@ def _check_longhorn_dashboard(
         errors.append(f"{label}: missing required panel '{LONGHORN_INVENTORY_PANEL_TITLE}'")
     else:
         for metric, required_states in LONGHORN_INVENTORY_REQUIRED_STATES.items():
-            metric_exprs = " ".join(
-                target["expr"]
-                for panel in inventory_panels
-                for target in (panel.get("targets") or [])
-                if isinstance(target, dict)
-                and isinstance(target.get("expr"), str)
-                and metric in target["expr"]
-            )
-            if (
-                not metric_exprs
-                or "== 1" not in metric_exprs
-                or any(f'state="{state}"' not in metric_exprs for state in required_states)
+            metric_exprs = [
+                expr for expr in _list_panel_exprs(inventory_panels) if metric in expr
+            ]
+            if not any(
+                all(
+                    _expr_matches_metric_state_eq1(expr, metric, state)
+                    for state in required_states
+                )
+                for expr in metric_exprs
             ):
                 errors.append(
                     f"{label}: panel '{LONGHORN_INVENTORY_PANEL_TITLE}' must map {metric} "
@@ -352,7 +357,7 @@ def _verify_dashboard_configmap(
         top_panels = [p for p in raw_panels if isinstance(p, dict)]
         all_panels = _collect_all_panels(top_panels)
 
-        panel_ids = [p.get("id") for p in all_panels if "id" in p]
+        panel_ids = [p.get("id") for p in all_panels if p.get("id") is not None]
         if len(panel_ids) != len(set(panel_ids)):
             errors.append(f"{label}: duplicate panel IDs detected")
 
