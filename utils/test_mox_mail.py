@@ -167,6 +167,38 @@ class MoxMailCoreTests(unittest.TestCase):
         self.assertEqual(port_map["webmail"], (8080, 8080))
         self.assertEqual(port_map["admin"], (8081, 8081))
 
+    def test_mox_external_loadbalancer_exposes_only_mail_ports_on_10_10_0_3(self) -> None:
+        svc = load_doc(MOX_MANIFEST, "Service", "mox-external")
+        self.assertEqual(svc["metadata"]["namespace"], "apps")
+        self.assertEqual(svc["metadata"].get("labels", {}).get("app.kubernetes.io/name"), "mox")
+        self.assertEqual(
+            svc["metadata"].get("annotations", {}).get("lbipam.cilium.io/ips"),
+            "10.10.0.3",
+        )
+        self.assertEqual(svc["spec"]["type"], "LoadBalancer")
+        self.assertEqual(svc["spec"]["selector"], {"app.kubernetes.io/name": "mox"})
+
+        ports = svc["spec"]["ports"]
+        port_map = {p["name"]: (p["port"], p["targetPort"], p.get("protocol")) for p in ports}
+        self.assertEqual(
+            port_map,
+            {
+                "smtp": (25, 2525, "TCP"),
+                "submissions": (465, 1465, "TCP"),
+                "imaps": (993, 1993, "TCP"),
+            },
+        )
+        for p in ports:
+            self.assertGreater(p["targetPort"], 1024, f"{p['name']} targetPort must be non-root")
+
+        exposed = {p["port"] for p in ports} | {p["targetPort"] for p in ports}
+        for internal_port in (1587, 8080, 8081, 8010):
+            self.assertNotIn(
+                internal_port,
+                exposed,
+                f"internal port {internal_port} must not be exposed on mox-external",
+            )
+
     def test_mox_secrets_are_sops_encrypted_and_wired_without_plaintext_values(self) -> None:
         self.assertTrue(MOX_SECRET.exists(), f"missing {MOX_SECRET}")
         doc = load_doc(MOX_SECRET, "Secret", MOX_SECRET_NAME)

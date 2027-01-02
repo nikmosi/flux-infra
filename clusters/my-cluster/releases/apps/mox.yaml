@@ -341,3 +341,30 @@ spec:
       port: 8081
       targetPort: 8081
       protocol: TCP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mox-external
+  namespace: apps
+  labels:
+    app.kubernetes.io/name: mox
+  annotations:
+    lbipam.cilium.io/ips: "10.10.0.3"
+spec:
+  type: LoadBalancer
+  selector:
+    app.kubernetes.io/name: mox
+  ports:
+    - name: smtp
+      port: 25
+      targetPort: 2525
+      protocol: TCP
+    - name: submissions
+      port: 465
+      targetPort: 1465
+      protocol: TCP
+    - name: imaps
+      port: 993
+      targetPort: 1993
+      protocol: TCP
