@@ -15,11 +15,14 @@ import yaml
 from manifest_test_helpers import APPS_DIR, CLUSTER_ROOT, load_doc, load_docs, render_kustomize
 
 MOX_MANIFEST = APPS_DIR / "mox.yaml"
+MOX_NAMESPACE = "apps-mail"
+NAMESPACES_MANIFEST = CLUSTER_ROOT / "infrastructure" / "namespaces" / "namespaces.yaml"
 APPS_KUSTOMIZATION = APPS_DIR / "kustomization.yaml"
 MOX_SECRET = CLUSTER_ROOT / "secrets" / "mox.enc.yaml"
 MOX_SECRET_NAME = "mox-secrets"
 SMTP2GO_SECRET = CLUSTER_ROOT / "secrets" / "mox-smtp2go.enc.yaml"
 SMTP2GO_SECRET_NAME = "mox-smtp2go-secrets"
+MOX_MINIMAL_CAPABILITIES = ["SETUID", "SETGID", "CHOWN", "DAC_OVERRIDE"]
 REQUIRED_SECRET_KEYS = (
     "admin-password",
     "nikmosi-password",
@@ -65,13 +68,25 @@ def _assert_restricted_container(container: dict[str, Any]) -> None:
 
 
 class MoxMailCoreTests(unittest.TestCase):
+    def test_mox_namespace_is_baseline_while_apps_remains_restricted(self) -> None:
+        apps_ns = load_doc(NAMESPACES_MANIFEST, "Namespace", "apps")
+        self.assertEqual(
+            apps_ns.get("metadata", {}).get("labels", {}).get("pod-security.kubernetes.io/enforce"),
+            "restricted",
+        )
+        mail_ns = load_doc(NAMESPACES_MANIFEST, "Namespace", MOX_NAMESPACE)
+        self.assertEqual(
+            mail_ns.get("metadata", {}).get("labels", {}).get("pod-security.kubernetes.io/enforce"),
+            "baseline",
+        )
+
     def test_mox_listed_in_apps_kustomization(self) -> None:
         kustomization = load_docs(APPS_KUSTOMIZATION)[0]
         self.assertIn("mox.yaml", kustomization.get("resources", []))
 
     def test_mox_pvc_uses_replicated_longhorn_storage_with_prune_disabled(self) -> None:
         pvc = load_doc(MOX_MANIFEST, "PersistentVolumeClaim", "mox-data")
-        self.assertEqual(pvc["metadata"]["namespace"], "apps")
+        self.assertEqual(pvc["metadata"]["namespace"], MOX_NAMESPACE)
         self.assertEqual(
             pvc["metadata"].get("annotations", {}).get("kustomize.toolkit.fluxcd.io/prune"),
             "disabled",
@@ -81,17 +96,19 @@ class MoxMailCoreTests(unittest.TestCase):
         self.assertEqual(spec["storageClassName"], "longhorn")
         self.assertEqual(spec["resources"]["requests"]["storage"], "10Gi")
 
-    def test_mox_deployment_is_single_replica_recreate_and_restricted_non_root(self) -> None:
+    def test_mox_deployment_is_single_replica_recreate_with_root_start_and_restricted_init(
+        self,
+    ) -> None:
         dep = _mox_deployment()
-        self.assertEqual(dep["metadata"]["namespace"], "apps")
+        self.assertEqual(dep["metadata"]["namespace"], MOX_NAMESPACE)
         self.assertEqual(dep["spec"]["replicas"], 1)
         self.assertEqual(dep["spec"]["strategy"]["type"], "Recreate")
 
         pod_spec = dep["spec"]["template"]["spec"]
         pod_sc = pod_spec["securityContext"]
-        self.assertTrue(pod_sc.get("runAsNonRoot"))
-        self.assertEqual(pod_sc.get("runAsUser"), 1000)
-        self.assertEqual(pod_sc.get("runAsGroup"), 1000)
+        self.assertNotIn("runAsNonRoot", pod_sc)
+        self.assertNotIn("runAsUser", pod_sc)
+        self.assertNotIn("runAsGroup", pod_sc)
         self.assertEqual(pod_sc.get("fsGroup"), 1000)
         self.assertEqual(pod_sc.get("fsGroupChangePolicy"), "OnRootMismatch")
         self.assertEqual(pod_sc.get("seccompProfile", {}).get("type"), "RuntimeDefault")
@@ -111,7 +128,14 @@ class MoxMailCoreTests(unittest.TestCase):
                 )
 
         mox = next(c for c in pod_spec["containers"] if c["name"] == "mox")
-        _assert_restricted_container(mox)
+        mox_sc = mox.get("securityContext", {})
+        self.assertIs(mox_sc.get("runAsNonRoot"), False)
+        self.assertEqual(mox_sc.get("runAsUser"), 0)
+        self.assertEqual(mox_sc.get("runAsGroup"), 0)
+        self.assertIs(mox_sc.get("readOnlyRootFilesystem"), True)
+        self.assertIs(mox_sc.get("allowPrivilegeEscalation"), False)
+        self.assertEqual(mox_sc.get("capabilities", {}).get("drop"), ["ALL"])
+        self.assertEqual(mox_sc.get("capabilities", {}).get("add"), MOX_MINIMAL_CAPABILITIES)
         self.assertEqual(mox["image"], "r.xmox.nl/mox:v0.0.18")
         self.assertEqual(mox.get("command"), ["/bin/mox"])
         self.assertEqual(mox.get("args"), ["-config", "/mox/config/mox.conf", "serve"])
@@ -148,6 +172,7 @@ class MoxMailCoreTests(unittest.TestCase):
         self,
     ) -> None:
         cm = load_doc(MOX_MANIFEST, "ConfigMap", "mox-config-templates")
+        self.assertEqual(cm["metadata"]["namespace"], MOX_NAMESPACE)
         self.assertEqual(
             cm["metadata"].get("annotations", {}).get("kustomize.toolkit.fluxcd.io/substitute"),
             "disabled",
@@ -164,6 +189,7 @@ class MoxMailCoreTests(unittest.TestCase):
         # Static listeners and TLS wiring.
         self.assertIn("Hostname: mail.xinfra.ru", mox_conf)
         self.assertIn("User: 1000", mox_conf)
+        self.assertIn("NoFixPermissions: true", mox_conf)
         self.assertIn("CertFile: /tls/tls.crt", mox_conf)
         self.assertIn("KeyFile: /tls/tls.key", mox_conf)
         self.assertIn("Port: 2525", mox_conf)
@@ -193,7 +219,7 @@ class MoxMailCoreTests(unittest.TestCase):
 
     def test_mox_internal_service_exposes_expected_ports_and_is_cluster_ip(self) -> None:
         svc = load_doc(MOX_MANIFEST, "Service", "mox")
-        self.assertEqual(svc["metadata"]["namespace"], "apps")
+        self.assertEqual(svc["metadata"]["namespace"], MOX_NAMESPACE)
         self.assertEqual(svc["spec"]["type"], "ClusterIP")
         self.assertEqual(svc["spec"]["selector"], {"app.kubernetes.io/name": "mox"})
 
@@ -207,7 +233,7 @@ class MoxMailCoreTests(unittest.TestCase):
 
     def test_mox_external_loadbalancer_exposes_only_mail_ports_on_10_10_0_3(self) -> None:
         svc = load_doc(MOX_MANIFEST, "Service", "mox-external")
-        self.assertEqual(svc["metadata"]["namespace"], "apps")
+        self.assertEqual(svc["metadata"]["namespace"], MOX_NAMESPACE)
         self.assertEqual(svc["metadata"].get("labels", {}).get("app.kubernetes.io/name"), "mox")
         self.assertEqual(
             svc["metadata"].get("annotations", {}).get("lbipam.cilium.io/ips"),
@@ -245,7 +271,7 @@ class MoxMailCoreTests(unittest.TestCase):
     ) -> None:
         self.assertTrue(path.exists(), f"missing {path}")
         doc = load_doc(path, "Secret", secret_name)
-        self.assertEqual(doc["metadata"]["namespace"], "apps")
+        self.assertEqual(doc["metadata"]["namespace"], MOX_NAMESPACE)
         self.assertEqual(doc.get("type"), "Opaque")
         self.assertIn("sops", doc, f"{path.name} must contain SOPS metadata")
 
@@ -395,7 +421,7 @@ class MoxMailIngressRoutesTests(unittest.TestCase):
             ("mox-admin", admin, "mail-admin.xinfra.ru", 8081),
         ):
             self.assertEqual(route["apiVersion"], "traefik.io/v1alpha1", name)
-            self.assertEqual(route["metadata"]["namespace"], "apps", name)
+            self.assertEqual(route["metadata"]["namespace"], MOX_NAMESPACE, name)
             self.assertEqual(route["spec"]["entryPoints"], ["websecure"], name)
             self.assertEqual(route["spec"]["tls"]["secretName"], "wildcard-xinfra-ru-tls", name)
 

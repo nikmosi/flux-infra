@@ -3,7 +3,7 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: mox-data
-  namespace: apps
+  namespace: apps-mail
   labels:
     app.kubernetes.io/name: mox
   annotations:
@@ -20,7 +20,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: mox-config-templates
-  namespace: apps
+  namespace: apps-mail
   labels:
     app.kubernetes.io/name: mox
   annotations:
@@ -136,7 +136,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: mox
-  namespace: apps
+  namespace: apps-mail
   labels:
     app.kubernetes.io/name: mox
   annotations:
@@ -156,9 +156,6 @@ spec:
         kube-score/ignore: "pod-networkpolicy,container-ephemeral-storage-request-and-limit,container-image-pull-policy,pod-probes-identical,container-security-context-user-group-id"
     spec:
       securityContext:
-        runAsNonRoot: true
-        runAsUser: 1000
-        runAsGroup: 1000
         fsGroup: 1000
         fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
@@ -266,14 +263,19 @@ spec:
           image: r.xmox.nl/mox:v0.0.18
           imagePullPolicy: IfNotPresent
           securityContext:
-            runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
+            runAsNonRoot: false
+            runAsUser: 0
+            runAsGroup: 0
             readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
             capabilities:
               drop:
                 - ALL
+              add:
+                - SETUID
+                - SETGID
+                - CHOWN
+                - DAC_OVERRIDE
           command:
             - /bin/mox
           args:
@@ -363,7 +365,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: mox
-  namespace: apps
+  namespace: apps-mail
   labels:
     app.kubernetes.io/name: mox
 spec:
@@ -400,7 +402,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: mox-external
-  namespace: apps
+  namespace: apps-mail
   labels:
     app.kubernetes.io/name: mox
   annotations:
@@ -427,7 +429,7 @@ apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
   name: mox-webmail
-  namespace: apps
+  namespace: apps-mail
   labels:
     app.kubernetes.io/name: mox
 spec:
@@ -446,7 +448,7 @@ apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
   name: mox-admin
-  namespace: apps
+  namespace: apps-mail
   labels:
     app.kubernetes.io/name: mox
 spec:

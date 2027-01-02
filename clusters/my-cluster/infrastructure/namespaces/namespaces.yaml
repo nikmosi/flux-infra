@@ -79,3 +79,10 @@ metadata:
   name: apps-plane
   labels:
     pod-security.kubernetes.io/enforce: baseline
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: apps-mail
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
