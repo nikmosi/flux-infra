@@ -16,7 +16,7 @@ from typing import Any
 
 import yaml
 
-from manifest_test_helpers import REPO_ROOT
+from manifest_test_helpers import REPO_ROOT, clean_git_env, run_git
 
 GUARDRAIL_SCRIPT = REPO_ROOT / "scripts" / "check-secret-guardrails.sh"
 VALIDATE_RENDERED_SCRIPT = REPO_ROOT / "scripts" / "validate-rendered.sh"
@@ -48,22 +48,11 @@ def _run_guardrail(*paths: Path) -> subprocess.CompletedProcess[str]:
 
 
 def _clean_git_env() -> dict[str, str]:
-    return {
-        k: v
-        for k, v in os.environ.items()
-        if not k.startswith("GIT_") and k != "PRE_COMMIT_FROM_REF"
-    }
+    return clean_git_env("PRE_COMMIT_FROM_REF")
 
 
 def _git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
-    proc = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        check=True,
-        capture_output=True,
-        text=True,
-        env=_clean_git_env() if env is None else env,
-    )
-    return proc.stdout.strip()
+    return run_git(repo, *args, env=env, exclude_env=("PRE_COMMIT_FROM_REF",))
 
 
 def _load_ci() -> dict[str, Any]:
@@ -112,6 +101,48 @@ def _flux_kustomization_yaml(name: str, path: str) -> str:
 
 
 class SecretGuardrailTests(unittest.TestCase):
+    def test_rejects_unencrypted_non_secret_enc_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("config.enc.yaml", "values.enc.yml"):
+                fixture = root / name
+                fixture.write_text(
+                    "apiVersion: v1\n"
+                    "kind: ConfigMap\n"
+                    "metadata:\n"
+                    "  name: plain-in-enc-file\n"
+                    "data:\n"
+                    "  key: value\n",
+                    encoding="utf-8",
+                )
+                result = _run_guardrail(fixture)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(name, result.stderr + result.stdout)
+                self.assertIn("sops", (result.stderr + result.stdout).lower())
+
+            multidoc = root / "mixed.enc.yaml"
+            multidoc.write_text(
+                "apiVersion: v1\n"
+                "kind: ConfigMap\n"
+                "metadata:\n"
+                "  name: encrypted\n"
+                "data:\n"
+                "  key: ENC[AES256_GCM,data:abc,iv:def,tag:ghi,type:str]\n"
+                "sops:\n"
+                "  version: 3.13.1\n"
+                "---\n"
+                "apiVersion: v1\n"
+                "kind: ConfigMap\n"
+                "metadata:\n"
+                "  name: unencrypted-second-doc\n"
+                "data:\n"
+                "  key: plaintext\n",
+                encoding="utf-8",
+            )
+            result = _run_guardrail(multidoc)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("mixed.enc.yaml", result.stderr + result.stdout)
+
     def test_rejects_plaintext_secret_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Path(tmp) / "plaintext-secret.yaml"
@@ -628,6 +659,33 @@ class SecretGuardrailTests(unittest.TestCase):
             self.assertRegex(str(env[env_key]), r"^\d+\.\d+\.\d+$")
             self.assertIn(f'uv tool install "{pkg}==${{{env_key}}}"', install_step)
 
+    def test_ci_secrets_job_pins_same_yq_version_as_validate_job(self) -> None:
+        ci = _load_ci()
+        workflow_env = ci.get("env", {})
+        validate_env = ci["jobs"]["validate"].get("env", {})
+        secrets_env = ci["jobs"]["secrets"].get("env", {})
+        validate_yq = validate_env.get("YQ_VERSION") or workflow_env.get("YQ_VERSION")
+        secrets_yq = secrets_env.get("YQ_VERSION") or workflow_env.get("YQ_VERSION")
+        self.assertRegex(str(validate_yq), r"^v\d+\.\d+\.\d+$")
+        self.assertEqual(secrets_yq, validate_yq)
+        secrets_steps = ci["jobs"]["secrets"]["steps"]
+        step_names = [s["name"] for s in secrets_steps]
+        guardrail_idx = step_names.index("Check secret guardrails")
+        yq_install_steps = [
+            (i, s["run"])
+            for i, s in enumerate(secrets_steps)
+            if "run" in s and "YQ_VERSION" in s["run"] and "yq_linux_amd64" in s["run"]
+        ]
+        self.assertTrue(
+            yq_install_steps,
+            "CI secrets job must install pinned yq before running check-secret-guardrails.sh",
+        )
+        self.assertLess(
+            yq_install_steps[0][0],
+            guardrail_idx,
+            "CI secrets job must install yq before Check secret guardrails step",
+        )
+
     def test_ci_commit_author_check_fails_closed_on_git_log_error(self) -> None:
         script = _ci_step_run(_load_ci(), "secrets", "Check commit authors")
         with tempfile.TemporaryDirectory() as tmp:
@@ -866,6 +924,48 @@ class SharedValidatorTests(unittest.TestCase):
             )
             self.assertIn("could not find schema", fake_result.stdout + fake_result.stderr)
 
+    def test_validate_kubernetes_batches_yq_calls(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifests_dir = root / "clusters/demo"
+            manifests_dir.mkdir(parents=True)
+            files = []
+            for idx in range(3):
+                path = manifests_dir / f"cm-{idx}.yaml"
+                path.write_text(
+                    f"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm-{idx}\n",
+                    encoding="utf-8",
+                )
+                files.append(path)
+
+            log_file = root / "yq-calls.log"
+            real_yq = shutil.which("yq")
+            assert real_yq is not None, "yq must be on PATH"
+            stub_bin = root / "bin"
+            stub_bin.mkdir()
+            stub_yq = stub_bin / "yq"
+            stub_yq.write_text(
+                "#!/usr/bin/env bash\n"
+                f"printf 'call\\n' >> {shlex.quote(str(log_file))}\n"
+                f"exec {shlex.quote(real_yq)} \"$@\"\n",
+                encoding="utf-8",
+            )
+            stub_yq.chmod(0o755)
+            stub_kc = stub_bin / "kubeconform"
+            stub_kc.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            stub_kc.chmod(0o755)
+            env = os.environ.copy()
+            env["PATH"] = f"{stub_bin}:{env['PATH']}"
+
+            result = _run_script(VALIDATE_KUBERNETES_SCRIPT, *files, cwd=root, env=env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            calls = log_file.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                len(calls),
+                1,
+                f"expected 1 batched yq call for {len(files)} files, got {len(calls)}",
+            )
+
     def test_validate_kubernetes_skips_encrypted_templates_and_patches(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1052,6 +1152,75 @@ class SharedValidatorTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("empty spec.path", result.stderr)
 
+    def test_validate_flux_fails_on_unnamed_empty_spec_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stages_dir = root / "clusters/demo/kustomizations"
+            stages_dir.mkdir(parents=True)
+            (stages_dir / "stages.yaml").write_text(
+                "apiVersion: kustomize.toolkit.fluxcd.io/v1\n"
+                "kind: Kustomization\n",
+                encoding="utf-8",
+            )
+            result = _run_script(VALIDATE_FLUX_SCRIPT, cwd=root)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("empty spec.path", result.stderr)
+
+    def test_validate_flux_batches_yq_and_dedupes_identical_overlays(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_file = root / "kubeconform.calls"
+            yq_log = root / "yq.calls"
+            env = _make_kubeconform_stub_env(root, log_file)
+            real_yq = shutil.which("yq")
+            assert real_yq is not None, "yq must be on PATH"
+            stub_yq = root / "bin" / "yq"
+            stub_yq.write_text(
+                "#!/usr/bin/env bash\n"
+                f"printf 'call\\n' >> {shlex.quote(str(yq_log))}\n"
+                f"exec {shlex.quote(real_yq)} \"$@\"\n",
+                encoding="utf-8",
+            )
+            stub_yq.chmod(0o755)
+
+            infra = root / "clusters/demo/infra"
+            infra.mkdir(parents=True)
+            (infra / "cm.yaml").write_text(
+                "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: infra\n",
+                encoding="utf-8",
+            )
+            (infra / "kustomization.yaml").write_text(
+                "apiVersion: kustomize.config.k8s.io/v1beta1\n"
+                "kind: Kustomization\n"
+                "resources:\n"
+                "  - cm.yaml\n",
+                encoding="utf-8",
+            )
+            stages_dir = root / "clusters/demo/kustomizations"
+            stages_dir.mkdir(parents=True)
+            (stages_dir / "stage-a.yaml").write_text(
+                _flux_kustomization_yaml("infra-a", "./clusters/demo/infra"),
+                encoding="utf-8",
+            )
+            (stages_dir / "stage-b.yaml").write_text(
+                _flux_kustomization_yaml("infra-b", "clusters/demo/infra"),
+                encoding="utf-8",
+            )
+            result = _run_script(VALIDATE_FLUX_SCRIPT, cwd=root, env=env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            yq_calls = yq_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                len(yq_calls),
+                1,
+                f"expected 1 batched yq call, got {len(yq_calls)}",
+            )
+            kc_calls = log_file.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                len(kc_calls),
+                1,
+                f"expected 1 kubeconform call for duplicate overlay, got {len(kc_calls)}",
+            )
+
     def test_validate_flux_fails_when_no_local_kustomizations_exist(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1189,6 +1358,8 @@ class SharedValidatorTests(unittest.TestCase):
             "clusters/my-cluster/Kustomization",
             "clusters/my-cluster/secrets/app.enc.yaml",
             ".github/workflows/ci.yaml",
+            ".sops.yaml",
+            "devenv.nix",
         ):
             self.assertTrue(
                 matches("python-utils", path),
@@ -1252,6 +1423,40 @@ class TruffleHogPrePushTests(unittest.TestCase):
             self.assertEqual(
                 self._run_trufflehog_stub(root, repo),
                 ["git", "file://.", "--since-commit", base_sha, "--fail"],
+            )
+
+    def test_prefers_valid_non_zero_pre_commit_from_ref_over_upstream(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            origin = root / "origin.git"
+            origin.mkdir()
+            _git(origin, "init", "--bare", "-b", "main")
+
+            repo = root / "repo"
+            self._init_repo(repo)
+            _git(repo, "remote", "add", "origin", str(origin))
+
+            (repo / "file.txt").write_text("base\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "chore: base")
+            _git(repo, "push", "-u", "origin", "main")
+
+            (repo / "file.txt").write_text("second\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "feat: second")
+            second_sha = _git(repo, "rev-parse", "HEAD")
+
+            (repo / "file.txt").write_text("third\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "feat: third")
+
+            self.assertEqual(
+                self._run_trufflehog_stub(
+                    root,
+                    repo,
+                    extra_env={"PRE_COMMIT_FROM_REF": second_sha},
+                ),
+                ["git", "file://.", "--since-commit", second_sha, "--fail"],
             )
 
     def test_scans_all_commits_on_new_branch_without_upstream(self) -> None:

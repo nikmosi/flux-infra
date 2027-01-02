@@ -99,7 +99,7 @@ in
       enable = true;
       name = "Python utils lint, typecheck & tests";
       entry = "validate-utils";
-      files = "^(utils/(.*\\.py|pyproject\\.toml)|scripts/.*\\.sh|clusters/(.*\\.ya?ml|(.*/)?Kustomization)|\\.github/workflows/.*\\.ya?ml)$";
+      files = "^(utils/(.*\\.py|pyproject\\.toml)|scripts/.*\\.sh|clusters/(.*\\.ya?ml|(.*/)?Kustomization)|\\.github/workflows/.*\\.ya?ml|\\.sops\\.yaml|devenv\\.nix)$";
       pass_filenames = false;
     };
 

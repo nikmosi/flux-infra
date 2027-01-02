@@ -17,23 +17,24 @@ else
   )
 fi
 
-resources=0
+valid_files=()
 for file in "${files[@]}"; do
   [[ -f "$file" ]] || continue
   [[ "$file" == */templates/* || "$file" == */patches/* ]] && continue
   [[ "$file" == *.enc.yaml || "$file" == *.enc.yml ]] && continue
-
-  rendered="$(yq eval-all \
-    'select(tag == "!!map" and has("apiVersion") and has("kind"))' \
-    "$file")"
-
-  if [[ -n "$rendered" ]]; then
-    printf '%s\n---\n' "$rendered" >> "$tmp"
-    resources=$((resources + 1))
-  fi
+  valid_files+=("$file")
 done
 
-if (( resources == 0 )); then
+if (( ${#valid_files[@]} == 0 )); then
+  echo "No plain Kubernetes manifests to validate."
+  exit 0
+fi
+
+yq eval-all \
+  'select(tag == "!!map" and has("apiVersion") and has("kind"))' \
+  "${valid_files[@]}" > "$tmp"
+
+if ! grep -q '[^[:space:]]' "$tmp"; then
   echo "No plain Kubernetes manifests to validate."
   exit 0
 fi

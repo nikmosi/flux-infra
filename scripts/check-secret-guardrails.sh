@@ -18,6 +18,7 @@ status=0
 export SOPS_ENC_RE='^ENC\[[A-Za-z0-9_]+,[^\n\r\]]+\]$'
 
 # Single yq pass per file emitting distinct violation codes:
+#   - unencrypted_enc_file: *.enc.yaml/*.enc.yml document lacking sops metadata
 #   - secret_generator: Kustomize secretGenerator declaration
 #   - plaintext_secret: Secret (top-level or inside List/SecretList) without sops metadata
 #   - non_map_secret_payload: SOPS Secret with non-map data/stringData
@@ -28,6 +29,11 @@ select(tag == "!!map")
 | . as $doc
 | ($doc | has("sops")) as $doc_sops
 | [
+    (
+      $doc
+      | select(strenv(IS_ENC_FILE) == "1" and ($doc_sops | not))
+      | . = "unencrypted_enc_file"
+    ),
     (
       $doc
       | select(
@@ -121,6 +127,10 @@ for file in "${files[@]}"; do
     seen["$code"]=1
   done <<< "$findings"
 
+  if [[ -n "${seen[unencrypted_enc_file]:-}" ]]; then
+    echo "ERROR: $file is an *.enc.yaml/*.enc.yml file missing SOPS metadata" >&2
+    status=1
+  fi
   if [[ -n "${seen[plaintext_secret]:-}" ]]; then
     echo "ERROR: $file contains a plaintext Kubernetes Secret manifest (missing SOPS encryption)" >&2
     status=1

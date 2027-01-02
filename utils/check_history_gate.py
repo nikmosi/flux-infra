@@ -345,14 +345,44 @@ def _iter_blobs(repo: Path, blob_shas: list[str]) -> Iterator[tuple[str, bytes]]
         raise subprocess.CalledProcessError(returncode, cmd, stderr=stderr_bytes)
 
 
+def _collect_blob_paths(repo: Path) -> dict[str, set[str]]:
+    raw = _git(
+        repo,
+        "-c",
+        "core.quotepath=false",
+        "log",
+        "--all",
+        "-m",
+        "--root",
+        "--pretty=format:",
+        "--raw",
+        "--no-abbrev",
+        "--no-renames",
+        "-z",
+    ).decode("utf-8", errors="replace")
+    blob_paths: dict[str, set[str]] = defaultdict(set)
+    tokens = raw.split("\x00")
+    idx = 0
+    while idx < len(tokens):
+        meta = tokens[idx].lstrip("\r\n")
+        if not meta or not meta.startswith(":") or idx + 1 >= len(tokens):
+            idx += 1
+            continue
+        path = tokens[idx + 1]
+        idx += 2
+        fields = meta[1:].split()
+        if len(fields) < 5:
+            continue
+        src_mode, dst_mode, src_sha, dst_sha = fields[:4]
+        for mode, sha in ((src_mode, src_sha), (dst_mode, dst_sha)):
+            if mode not in ("000000", "040000", "160000") and set(sha) != {"0"}:
+                blob_paths[sha].add(path)
+    return blob_paths
+
+
 def _check_blobs(repo: Path, config: GateConfig) -> list[Finding]:
     findings: list[Finding] = []
-    rev_list = _git(repo, "rev-list", "--objects", "--all").decode("utf-8", errors="replace")
-    blob_paths: dict[str, set[str]] = defaultdict(set)
-    for line in rev_list.splitlines():
-        parts = line.split(None, 1)
-        if len(parts) == 2:
-            blob_paths[parts[0]].add(parts[1])
+    blob_paths = _collect_blob_paths(repo)
 
     shas = sorted(blob_paths.keys())
     obj_types: dict[str, str] = {}
@@ -406,7 +436,7 @@ def _check_trufflehog(repo: Path) -> list[Finding]:
             [
                 "trufflehog",
                 "git",
-                f"file://{abs_repo}",
+                abs_repo.as_uri(),
                 "--results=verified,unknown,unverified",
                 "--json",
                 "--fail",

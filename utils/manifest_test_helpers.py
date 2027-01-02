@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -51,3 +52,30 @@ def render_kustomize(directory: Path) -> tuple[dict[str, Any], ...]:
     if result.returncode != 0:
         raise AssertionError(f"kustomize build {directory} failed:\n{result.stderr}")
     return tuple(doc for doc in yaml.safe_load_all(result.stdout) if isinstance(doc, dict))
+
+
+def clean_git_env(*exclude_keys: str) -> dict[str, str]:
+    """Return a copy of os.environ without GIT_* variables or extra excluded keys."""
+    excluded = set(exclude_keys)
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("GIT_") and key not in excluded
+    }
+
+
+def run_git(
+    repo: Path,
+    *args: str,
+    env: dict[str, str] | None = None,
+    exclude_env: tuple[str, ...] = (),
+) -> str:
+    """Run git in repo with a sanitized environment and return stripped stdout."""
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=clean_git_env(*exclude_env) if env is None else env,
+    )
+    return proc.stdout.strip()
