@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Contract tests for the Mox mail server deployment (issues #73, #74, #75, #76)."""
+"""Contract tests for the Mox mail server deployment (issues #73, #74, #75, #76, #103)."""
 
 from __future__ import annotations
 
@@ -351,6 +351,82 @@ class MoxMailCoreTests(unittest.TestCase):
         self.assertIn("Routes:", domains_conf)
         self.assertIn("\t\tTransport: smtp2go", domains_conf)
         self.assertIn("xinfra.ru:", domains_conf)
+
+    def test_mox_routes_local_xinfra_ru_mail_via_loopback_listener(self) -> None:
+        cm = load_doc(MOX_MANIFEST, "ConfigMap", "mox-config-templates")
+        mox_conf: str = cm["data"]["mox.conf"]
+        domains_conf: str = cm["data"]["domains.conf"]
+
+        # Extract the Listeners.local section from mox.conf.
+        local_listener_match = re.search(
+            r"^\tlocal:\n((?:\t\t.*\n|\n)+)",
+            mox_conf,
+            flags=re.MULTILINE,
+        )
+        self.assertIsNotNone(local_listener_match, "mox.conf must define Listeners.local")
+        assert local_listener_match is not None
+        local_listener = local_listener_match.group(1)
+        self.assertIn("\t\tIPs:\n\t\t\t- 127.0.0.1\n", local_listener)
+        self.assertIn("\t\t\tEnabled: true\n", local_listener)
+        self.assertIn("\t\t\tPort: 2526\n", local_listener)
+        self.assertIn("\t\t\tNoSTARTTLS: true\n", local_listener)
+        self.assertIn("\t\t\tFirstTimeSenderDelay: 0s\n", local_listener)
+        self.assertNotIn("DNSBLs:", local_listener)
+
+        # Port 2526 must remain pod-local and not be exposed on Services or container ports.
+        for svc_name in ("mox", "mox-external"):
+            svc = load_doc(MOX_MANIFEST, "Service", svc_name)
+            svc_ports = {p["port"] for p in svc["spec"]["ports"]} | {
+                p["targetPort"] for p in svc["spec"]["ports"]
+            }
+            self.assertNotIn(2526, svc_ports, f"loopback port 2526 exposed on Service/{svc_name}")
+
+        dep = _mox_deployment()
+        mox_container = next(
+            c for c in dep["spec"]["template"]["spec"]["containers"] if c["name"] == "mox"
+        )
+        container_ports = {p["containerPort"] for p in mox_container["ports"]}
+        self.assertNotIn(2526, container_ports, "loopback port 2526 exposed on container ports")
+
+        # Transports.local must use Host: localhost (dns.ParseDomain rejects IP literals).
+        transports_section = mox_conf.split("Transports:\n", maxsplit=1)[1]
+        self.assertIn(
+            "\tlocal:\n"
+            "\t\tSMTP:\n"
+            "\t\t\tHost: localhost\n"
+            "\t\t\tPort: 2526\n"
+            "\t\t\tNoSTARTTLS: true\n",
+            transports_section,
+        )
+        self.assertIn("\tsmtp2go:\n", transports_section)
+
+        # Routes must send ToDomain xinfra.ru to local strictly before fallback smtp2go.
+        routes_section = domains_conf.split("Routes:\n", maxsplit=1)[1]
+        local_route = "\t-\n\t\tToDomain:\n\t\t\t- xinfra.ru\n\t\tTransport: local\n"
+        smtp2go_route = "\t-\n\t\tTransport: smtp2go"
+        self.assertIn(local_route, routes_section)
+        self.assertIn(smtp2go_route, routes_section)
+        self.assertLess(
+            routes_section.index(local_route),
+            routes_section.index(smtp2go_route),
+            "local xinfra.ru route must precede fallback smtp2go route",
+        )
+
+        # Both nikmosi@xinfra.ru and @xinfra.ru destinations must allow DKIM-verified local mail.
+        expected_ruleset = (
+            "\t\t\t\tMailbox: Inbox\n"
+            "\t\t\t\tRulesets:\n"
+            "\t\t\t\t\t-\n"
+            "\t\t\t\t\t\tVerifiedDomain: xinfra.ru\n"
+            "\t\t\t\t\t\tListAllowDomain: xinfra.ru\n"
+            "\t\t\t\t\t\tMailbox: Inbox\n"
+        )
+        for dest in ("\t\t\tnikmosi@xinfra.ru:\n", "\t\t\t@xinfra.ru:\n"):
+            self.assertIn(dest + expected_ruleset, domains_conf)
+
+        # init-config must remain non-destructive for existing /mox/data/domains.conf.
+        init_c = dep["spec"]["template"]["spec"]["initContainers"][0]
+        self.assertIn("if [ ! -f /mox/data/domains.conf ]; then", init_c["command"][-1])
 
     def test_mox_init_config_preserves_shell_expansions_through_flux_postbuild(self) -> None:
         docs = render_kustomize(APPS_DIR)

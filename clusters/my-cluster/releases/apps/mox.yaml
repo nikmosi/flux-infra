@@ -86,7 +86,21 @@ data:
     		MetricsHTTP:
     			Enabled: true
     			Port: 8010
+    	local:
+    		IPs:
+    			- 127.0.0.1
+    		Hostname: mail.xinfra.ru
+    		SMTP:
+    			Enabled: true
+    			Port: 2526
+    			NoSTARTTLS: true
+    			FirstTimeSenderDelay: 0s
     Transports:
+    	local:
+    		SMTP:
+    			Host: localhost
+    			Port: 2526
+    			NoSTARTTLS: true
     	smtp2go:
     		Submission:
     			Host: mail.smtp2go.com
@@ -107,9 +121,22 @@ data:
     		Domain: xinfra.ru
     		Description: Primary mailbox and catch-all
     		Destinations:
-    			nikmosi@xinfra.ru: nil
+    			nikmosi@xinfra.ru:
+    				Mailbox: Inbox
+    				Rulesets:
+    					-
+    						VerifiedDomain: xinfra.ru
+    						ListAllowDomain: xinfra.ru
+    						Mailbox: Inbox
+    						Comment: Allow DKIM-verified local xinfra.ru mail over loopback
     			@xinfra.ru:
     				Mailbox: Inbox
+    				Rulesets:
+    					-
+    						VerifiedDomain: xinfra.ru
+    						ListAllowDomain: xinfra.ru
+    						Mailbox: Inbox
+    						Comment: Allow DKIM-verified local xinfra.ru mail over loopback
     		AutomaticJunkFlags:
     			Enabled: true
     			JunkMailboxRegexp: ^(junk|spam)
@@ -129,6 +156,10 @@ data:
     		Destinations:
     			noreply@xinfra.ru: nil
     Routes:
+    	-
+    		ToDomain:
+    			- xinfra.ru
+    		Transport: local
     	-
     		Transport: smtp2go
 ---
