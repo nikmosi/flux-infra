@@ -18,6 +18,22 @@ def _resource_names(path: Path, kind: str) -> set[str]:
     }
 
 
+def _find_manifest_paths(kind: str, namespace: str, name: str) -> list[str]:
+    matches: list[str] = []
+    for path in sorted(CLUSTER_ROOT.rglob("*.yaml")):
+        if path.name.endswith(".enc.yaml"):
+            continue
+        for doc in load_docs(path):
+            meta = doc.get("metadata") or {}
+            if (
+                doc.get("kind") == kind
+                and meta.get("namespace") == namespace
+                and meta.get("name") == name
+            ):
+                matches.append(str(path.relative_to(CLUSTER_ROOT)))
+    return matches
+
+
 def _authelia_access_control_rules() -> list[dict[str, Any]]:
     authelia_hr = load_doc(
         CLUSTER_ROOT / "releases" / "apps" / "authelia.yaml",
@@ -87,14 +103,7 @@ class ManifestHygieneTests(unittest.TestCase):
         self.assertEqual(unused, [], f"unused HelmRepository entries remain: {unused}")
 
     def test_lldap_data_pvc_owned_solely_by_helmrelease_and_wired_to_longhorn(self) -> None:
-        duplicates: list[str] = []
-        for path in sorted(CLUSTER_ROOT.rglob("*.yaml")):
-            if path.name.endswith(".enc.yaml"):
-                continue
-            for doc in load_docs(path):
-                meta = doc.get("metadata") or {}
-                if doc.get("kind") == "PersistentVolumeClaim" and meta.get("name") == "lldap-data":
-                    duplicates.append(str(path.relative_to(CLUSTER_ROOT)))
+        duplicates = _find_manifest_paths("PersistentVolumeClaim", "security", "lldap-data")
         self.assertEqual(
             duplicates,
             [],
@@ -339,6 +348,16 @@ class ManifestHygieneTests(unittest.TestCase):
         )
 
     def test_forgejo_storage_pvc_owned_solely_by_standalone_manifest(self) -> None:
+        owners = _find_manifest_paths(
+            "PersistentVolumeClaim",
+            "developer-tools",
+            "forgejo-storage-rwo",
+        )
+        self.assertEqual(
+            owners,
+            ["releases/apps/pvcs.yaml"],
+            f"forgejo-storage-rwo PVC must have a single standalone owner: {owners}",
+        )
         pvc = load_doc(
             CLUSTER_ROOT / "releases" / "apps" / "pvcs.yaml",
             "PersistentVolumeClaim",
@@ -365,17 +384,7 @@ class ManifestHygieneTests(unittest.TestCase):
         )
 
     def test_forwardauth_authelia_owned_solely_by_authelia_helmrelease(self) -> None:
-        duplicates: list[str] = []
-        for path in sorted(CLUSTER_ROOT.rglob("*.yaml")):
-            if path.name.endswith(".enc.yaml"):
-                continue
-            for doc in load_docs(path):
-                meta = doc.get("metadata") or {}
-                if (
-                    doc.get("kind") == "Middleware"
-                    and meta.get("name") == "forwardauth-authelia"
-                ):
-                    duplicates.append(str(path.relative_to(CLUSTER_ROOT)))
+        duplicates = _find_manifest_paths("Middleware", "security", "forwardauth-authelia")
         self.assertEqual(
             duplicates,
             [],
