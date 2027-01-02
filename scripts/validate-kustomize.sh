@@ -15,6 +15,9 @@ if (( ${#files[@]} == 0 )); then
 fi
 
 for file in "${files[@]}"; do
+  if [[ "$(yq eval '.kind // ""' "$file" 2>/dev/null || true)" == "Component" ]]; then
+    continue
+  fi
   directory="$(dirname "$file")"
   echo "==> kustomize build $directory"
   kustomize build "$directory" | "$script_dir/validate-rendered.sh"

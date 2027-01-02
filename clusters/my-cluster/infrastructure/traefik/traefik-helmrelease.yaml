@@ -6,29 +6,15 @@ metadata:
   namespace: networking
 spec:
   interval: 30m
-  driftDetection:
-    mode: enabled
-    ignore:
-      - paths:
-          - "/status"
-          - "/metadata/generation"
-          - "/metadata/managedFields"
-          - "/metadata/annotations"
-        target:
-          kind: ".*"
   install:
     crds: CreateReplace
     timeout: 10m
-    remediation:
-      retries: 3
   upgrade:
     crds: CreateReplace
     timeout: 10m
     strategy:
       name: RetryOnFailure
       retryInterval: 5m
-    remediation:
-      retries: 3
   chart:
     spec:
       chart: traefik

@@ -8,7 +8,13 @@ from typing import Any
 
 import yaml
 
-from manifest_test_helpers import APPS_DIR, CLUSTER_ROOT, OPERATORS_DIR, load_doc
+from manifest_test_helpers import (
+    APPS_DIR,
+    CLUSTER_ROOT,
+    OPERATORS_DIR,
+    load_doc,
+    render_kustomize,
+)
 
 
 class ResourceGovernanceTests(unittest.TestCase):
@@ -109,10 +115,12 @@ class ResourceGovernanceTests(unittest.TestCase):
         self.assertEqual(initdb_secret, "immich-db-user")
 
     def test_flux_operator_has_resources_and_remediation(self) -> None:
-        hr = load_doc(
-            CLUSTER_ROOT / "infrastructure" / "flux-operator.yaml",
-            "HelmRelease",
-            "flux-operator",
+        docs = render_kustomize(CLUSTER_ROOT / "infrastructure")
+        hr = next(
+            doc
+            for doc in docs
+            if doc.get("kind") == "HelmRelease"
+            and (doc.get("metadata") or {}).get("name") == "flux-operator"
         )
         spec = hr["spec"]
         self._assert_has_cpu_and_memory(spec.get("values", {}).get("resources"), "flux-operator")

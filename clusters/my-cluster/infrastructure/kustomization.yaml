@@ -8,3 +8,5 @@ resources:
 - traefik/traefik-helmrelease.yaml
 - flux-operator.yaml
 - cluster-settings.yaml
+components:
+- ../patches/helmrelease-defaults

@@ -1031,6 +1031,49 @@ class SharedValidatorTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("missing.yaml", result.stderr)
 
+    def test_validate_kustomize_skips_component_and_builds_referencing_overlay(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            component = root / "clusters/patches/defaults"
+            component.mkdir(parents=True)
+            (component / "patch.yaml").write_text(
+                "apiVersion: v1\n"
+                "kind: ConfigMap\n"
+                "metadata:\n"
+                "  name: not-used\n"
+                "  labels:\n"
+                "    managed-by: shared-component\n",
+                encoding="utf-8",
+            )
+            (component / "kustomization.yaml").write_text(
+                "apiVersion: kustomize.config.k8s.io/v1alpha1\n"
+                "kind: Component\n"
+                "patches:\n"
+                "  - path: patch.yaml\n"
+                "    target:\n"
+                "      kind: ConfigMap\n",
+                encoding="utf-8",
+            )
+            overlay = root / "clusters/demo"
+            overlay.mkdir(parents=True)
+            (overlay / "cm.yaml").write_text(
+                "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo\n",
+                encoding="utf-8",
+            )
+            (overlay / "kustomization.yaml").write_text(
+                "apiVersion: kustomize.config.k8s.io/v1beta1\n"
+                "kind: Kustomization\n"
+                "resources:\n"
+                "  - cm.yaml\n"
+                "components:\n"
+                "  - ../patches/defaults\n",
+                encoding="utf-8",
+            )
+            result = _run_script(VALIDATE_KUSTOMIZE_SCRIPT, cwd=root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn("kustomize build clusters/patches/defaults", result.stdout)
+            self.assertIn("kustomize build clusters/demo", result.stdout)
+
     def test_validate_flux_discovers_multi_document_stages_and_skips_external_source(
         self,
     ) -> None:

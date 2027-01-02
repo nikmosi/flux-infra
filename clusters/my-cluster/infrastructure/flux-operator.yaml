@@ -20,28 +20,13 @@ metadata:
   namespace: flux-system
 spec:
   interval: 30m
-  driftDetection:
-    mode: enabled
-    ignore:
-      - paths:
-          - "/status"
-          - "/metadata/generation"
-          - "/metadata/managedFields"
-          - "/metadata/annotations"
-        target:
-          kind: ".*"
   chartRef:
     kind: OCIRepository
     name: flux-operator
-  install:
-    remediation:
-      retries: 3
   upgrade:
     strategy:
       name: RetryOnFailure
       retryInterval: 5m
-    remediation:
-      retries: 3
   values:
     resources:
       requests:

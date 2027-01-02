@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from manifest_test_helpers import CLUSTER_ROOT, load_doc, load_docs
+from manifest_test_helpers import CLUSTER_ROOT, load_doc, load_docs, render_kustomize
 
 
 def _resource_names(path: Path, kind: str) -> set[str]:
@@ -531,17 +531,110 @@ class ManifestHygieneTests(unittest.TestCase):
             f"hardcoded Asia/Novosibirsk remains in substituted stages: {offenders}",
         )
 
-    def test_helmrelease_default_patches_stay_in_sync(self) -> None:
-        apps_patch = (
-            CLUSTER_ROOT / "releases" / "apps" / "patches" / "helmrelease-defaults.yaml"
-        ).read_text(encoding="utf-8")
-        ops_patch = (
-            CLUSTER_ROOT / "releases" / "operators" / "patches" / "helmrelease-defaults.yaml"
-        ).read_text(encoding="utf-8")
+    def test_helmrelease_defaults_are_consolidated_in_shared_component(self) -> None:
+        component_dir = CLUSTER_ROOT / "patches" / "helmrelease-defaults"
+        component_kustomization = component_dir / "kustomization.yaml"
+        component_patch = component_dir / "helmrelease-defaults.yaml"
+        self.assertTrue(
+            component_kustomization.exists(),
+            f"missing shared Component kustomization: {component_kustomization}",
+        )
+        self.assertTrue(
+            component_patch.exists(),
+            f"missing shared Component patch: {component_patch}",
+        )
         self.assertEqual(
-            apps_patch,
-            ops_patch,
-            "helmrelease-defaults.yaml patches must stay byte-for-byte identical",
+            load_docs(component_kustomization)[0].get("kind"),
+            "Component",
+            "shared HelmRelease defaults must be a Kustomize Component",
+        )
+
+        for legacy in (
+            CLUSTER_ROOT / "releases" / "apps" / "patches" / "helmrelease-defaults.yaml",
+            CLUSTER_ROOT / "releases" / "operators" / "patches" / "helmrelease-defaults.yaml",
+        ):
+            self.assertFalse(
+                legacy.exists(),
+                f"legacy duplicated HelmRelease defaults patch remains: {legacy}",
+            )
+
+        expected_ignore = [
+            {
+                "paths": [
+                    "/status",
+                    "/metadata/generation",
+                    "/metadata/managedFields",
+                    "/metadata/annotations",
+                ],
+                "target": {"kind": ".*"},
+            }
+        ]
+        rendered_by_name: dict[tuple[str, str], dict[str, Any]] = {}
+        for stage in (
+            CLUSTER_ROOT / "infrastructure",
+            CLUSTER_ROOT / "releases",
+            CLUSTER_ROOT / "releases" / "operators",
+            CLUSTER_ROOT / "releases" / "apps",
+        ):
+            docs = render_kustomize(stage)
+            hrs = [doc for doc in docs if doc.get("kind") == "HelmRelease"]
+            self.assertTrue(hrs, f"no HelmReleases rendered for stage {stage}")
+            for hr in hrs:
+                meta = hr.get("metadata") or {}
+                key = (str(meta.get("namespace", "")), str(meta.get("name", "")))
+                rendered_by_name[key] = hr
+                spec = hr.get("spec") or {}
+                drift = spec.get("driftDetection") or {}
+                self.assertEqual(
+                    drift.get("mode"),
+                    "enabled",
+                    f"{stage.name}/{key}: driftDetection.mode must be enabled",
+                )
+                self.assertEqual(
+                    drift.get("ignore"),
+                    expected_ignore,
+                    f"{stage.name}/{key}: driftDetection.ignore mismatch",
+                )
+                self.assertEqual(
+                    spec.get("install", {}).get("remediation", {}).get("retries"),
+                    3,
+                    f"{stage.name}/{key}: install.remediation.retries must be 3",
+                )
+                self.assertEqual(
+                    spec.get("upgrade", {}).get("remediation", {}).get("retries"),
+                    3,
+                    f"{stage.name}/{key}: upgrade.remediation.retries must be 3",
+                )
+
+        traefik_spec = rendered_by_name[("networking", "traefik")]["spec"]
+        self.assertEqual(traefik_spec["install"].get("crds"), "CreateReplace")
+        self.assertEqual(traefik_spec["install"].get("timeout"), "10m")
+        self.assertEqual(traefik_spec["upgrade"].get("crds"), "CreateReplace")
+        self.assertEqual(traefik_spec["upgrade"].get("timeout"), "10m")
+        self.assertEqual(traefik_spec["upgrade"]["strategy"].get("name"), "RetryOnFailure")
+
+        flux_op_spec = rendered_by_name[("flux-system", "flux-operator")]["spec"]
+        self.assertEqual(flux_op_spec["upgrade"]["strategy"].get("name"), "RetryOnFailure")
+
+        offenders: list[str] = []
+        for path in sorted(CLUSTER_ROOT.rglob("*.yaml")):
+            rel = path.relative_to(CLUSTER_ROOT)
+            if "patches" in rel.parts or path.name.endswith(".enc.yaml"):
+                continue
+            for doc in load_docs(path):
+                if doc.get("kind") != "HelmRelease":
+                    continue
+                spec = doc.get("spec") or {}
+                if (
+                    "driftDetection" in spec
+                    or "remediation" in (spec.get("install") or {})
+                    or "remediation" in (spec.get("upgrade") or {})
+                ):
+                    offenders.append(str(rel))
+        self.assertEqual(
+            offenders,
+            [],
+            f"inline HelmRelease driftDetection/remediation blocks remain: {offenders}",
         )
 
     def test_longhorn_retains_pvcs(self) -> None:

@@ -6,8 +6,5 @@ resources:
 - kube-prometheus-stack.yaml
 - longhorn.yaml
 - prometheus-remote-write-auth.yaml
-patches:
-- path: patches/helmrelease-defaults.yaml
-  target:
-    group: helm.toolkit.fluxcd.io
-    kind: HelmRelease
+components:
+- ../../patches/helmrelease-defaults
