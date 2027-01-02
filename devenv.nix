@@ -190,5 +190,16 @@ in
       uv run --project utils mypy utils/
       exec uv run --project utils python3 -m unittest discover -s utils -p 'test_*.py'
     '';
+
+    validate-all.exec = ''
+      set -euo pipefail
+      cd "$DEVENV_ROOT"
+
+      validate-forgejo-showcase
+      validate-utils
+      validate-kustomize
+      validate-observability
+      validate-flux
+    '';
   };
 }
