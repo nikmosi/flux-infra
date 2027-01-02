@@ -3,11 +3,16 @@
 
 from __future__ import annotations
 
+import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
 
-from manifest_test_helpers import APPS_DIR, CLUSTER_ROOT, load_doc, load_docs
+import yaml
+
+from manifest_test_helpers import APPS_DIR, CLUSTER_ROOT, load_doc, load_docs, render_kustomize
 
 MOX_MANIFEST = APPS_DIR / "mox.yaml"
 APPS_KUSTOMIZATION = APPS_DIR / "kustomization.yaml"
@@ -24,6 +29,19 @@ REQUIRED_SMTP2GO_KEYS = (
     "username",
     "password",
 )
+
+
+def _simulate_flux_postbuild(text: str, vars_map: dict[str, str]) -> str:
+    """Simulate Flux postBuild substitution ($$ -> literal $, ${VAR} -> value or '')."""
+    pattern = re.compile(r"\$\$|\$\{([A-Za-z_][A-Za-z0-9_]*)(?:[^}]*)\}")
+
+    def _replace(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if token == "$$":
+            return "$"
+        return vars_map.get(match.group(1), "")
+
+    return pattern.sub(_replace, text)
 
 
 def _mox_deployment() -> dict[str, Any]:
@@ -80,6 +98,17 @@ class MoxMailCoreTests(unittest.TestCase):
 
         for init_container in pod_spec.get("initContainers", []):
             _assert_restricted_container(init_container)
+            resources = init_container.get("resources", {})
+            for section in ("requests", "limits"):
+                block = resources.get(section, {})
+                self.assertTrue(
+                    block.get("cpu"),
+                    f"{init_container['name']} missing resources.{section}.cpu",
+                )
+                self.assertTrue(
+                    block.get("memory"),
+                    f"{init_container['name']} missing resources.{section}.memory",
+                )
 
         mox = next(c for c in pod_spec["containers"] if c["name"] == "mox")
         _assert_restricted_container(mox)
@@ -293,6 +322,60 @@ class MoxMailCoreTests(unittest.TestCase):
         self.assertIn("Routes:", domains_conf)
         self.assertIn("\t\tTransport: smtp2go", domains_conf)
         self.assertIn("xinfra.ru:", domains_conf)
+
+    def test_mox_init_config_preserves_shell_expansions_through_flux_postbuild(self) -> None:
+        docs = render_kustomize(APPS_DIR)
+        dep = next(
+            d
+            for d in docs
+            if d.get("kind") == "Deployment" and d.get("metadata", {}).get("name") == "mox"
+        )
+        rendered = _simulate_flux_postbuild(yaml.safe_dump(dep), {"TIMEZONE": "UTC"})
+        postbuild_dep = yaml.safe_load(rendered)
+        pod_spec = postbuild_dep["spec"]["template"]["spec"]
+
+        mox = next(c for c in pod_spec["containers"] if c["name"] == "mox")
+        tz_env = next(e for e in mox["env"] if e["name"] == "TZ")
+        self.assertEqual(tz_env["value"], "UTC")
+
+        init_c = next(c for c in pod_spec["initContainers"] if c["name"] == "init-config")
+        script = init_c["command"][-1]
+        for expr in (
+            "${line%%__SMTP2GO_USERNAME__*}",
+            "${line#*__SMTP2GO_USERNAME__}",
+            "${line%%__SMTP2GO_PASSWORD__*}",
+            "${line#*__SMTP2GO_PASSWORD__}",
+        ):
+            self.assertIn(expr, script, f"postBuild erased shell expansion {expr}")
+
+        # Run the rendered substitution loop with shell metacharacters.
+        loop_start = script.index("{\n  while IFS= read -r line")
+        loop_end = script.index("} < /templates/mox.conf > /mox/config/mox.conf") + 1
+        loop_body = script[loop_start:loop_end]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            src = tmp / "mox.conf.tmpl"
+            dst = tmp / "mox.conf"
+            src.write_text(
+                "\t\t\t\tUsername: __SMTP2GO_USERNAME__\n"
+                "\t\t\t\tPassword: __SMTP2GO_PASSWORD__\n",
+                encoding="utf-8",
+            )
+            env = {
+                "SMTP2GO_USERNAME": "user/with&special|chars",
+                "SMTP2GO_PASSWORD": r"pw\with&meta|chars",
+            }
+            proc = subprocess.run(
+                ["/bin/sh", "-eu", "-c", f"{loop_body} < {src} > {dst}"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            out = dst.read_text(encoding="utf-8")
+            self.assertIn("Username: user/with&special|chars", out)
+            self.assertIn(r"Password: pw\with&meta|chars", out)
 
 
 class MoxMailIngressRoutesTests(unittest.TestCase):
