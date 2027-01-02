@@ -297,6 +297,69 @@
 
     const RESERVED_TOPICS = new Set(["hide", "ai-refresh"]);
     const HIDDEN_TAG_PREFIX = "cv-";
+    const REPO_PAGE_SIZE = 50;
+    const MAX_REPO_PAGES = 100;
+
+    function repoKey(repo) {
+      if (!repo) return null;
+      if (repo.id != null) return "id:" + String(repo.id);
+      if (typeof repo.full_name === "string" && repo.full_name.trim()) {
+        return "full:" + repo.full_name.trim().toLowerCase();
+      }
+      if (typeof repo.html_url === "string" && repo.html_url.trim()) {
+        return "url:" + repo.html_url.trim();
+      }
+      return null;
+    }
+
+    function parseTotalCount(headers) {
+      if (!headers || typeof headers.get !== "function") return null;
+      const raw = headers.get("x-total-count");
+      if (raw === null || raw === undefined || String(raw).trim() === "") return null;
+      const parsed = Number.parseInt(String(raw).trim(), 10);
+      if (!Number.isFinite(parsed) || parsed < 0) return null;
+      return parsed;
+    }
+
+    async function fetchAllRepos(apiBase, fetchFn) {
+      const doFetch = typeof fetchFn === "function" ? fetchFn : fetch;
+      const base = typeof apiBase === "string" ? apiBase : "";
+      const repos = [];
+      const seenKeys = new Set();
+      let totalFetched = 0;
+
+      for (let page = 1; page <= MAX_REPO_PAGES; page++) {
+        const url =
+          base +
+          "/api/v1/repos/search?limit=" +
+          REPO_PAGE_SIZE +
+          "&page=" +
+          page +
+          "&sort=updated&order=desc";
+        const res = await doFetch(url, { credentials: "omit" });
+        if (!res || !res.ok) {
+          throw new Error("HTTP " + (res ? res.status : "error"));
+        }
+        const payload = await res.json();
+        const items = payload && Array.isArray(payload.data) ? payload.data : [];
+        if (items.length === 0) break;
+
+        for (const repo of items) {
+          const key = repoKey(repo);
+          if (key !== null) {
+            if (seenKeys.has(key)) continue;
+            seenKeys.add(key);
+          }
+          repos.push(repo);
+        }
+
+        totalFetched += items.length;
+        const totalCount = parseTotalCount(res.headers);
+        if (totalCount !== null && totalFetched >= totalCount) break;
+      }
+
+      return repos;
+    }
 
     function parseTagsFromSearch(search) {
       const params = new URLSearchParams(search || "");
@@ -549,15 +612,8 @@
         }
       }
 
-      fetch(apiBase + "/api/v1/repos/search?limit=100&sort=updated&order=desc", {
-        credentials: "omit",
-      })
-        .then(function (res) {
-          if (!res.ok) throw new Error("HTTP " + res.status);
-          return res.json();
-        })
-        .then(function (payload) {
-          const raw = payload && Array.isArray(payload.data) ? payload.data : [];
+      fetchAllRepos(apiBase)
+        .then(function (raw) {
           allRepos = filterVisibleRepos(raw);
           render();
         })
@@ -781,6 +837,7 @@
         isSafeUrl: isSafeUrl,
         formatYearMonth: formatYearMonth,
         collectTags: collectTags,
+        fetchAllRepos: fetchAllRepos,
       };
     }
   })();
