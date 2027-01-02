@@ -86,26 +86,29 @@ class ManifestHygieneTests(unittest.TestCase):
         unused = sorted(declared - referenced)
         self.assertEqual(unused, [], f"unused HelmRepository entries remain: {unused}")
 
-    def test_lldap_data_pvc_retained_and_wired_to_longhorn(self) -> None:
-        pvc = load_doc(
-            CLUSTER_ROOT / "releases" / "apps" / "pvcs.yaml",
-            "PersistentVolumeClaim",
-            "lldap-data",
+    def test_lldap_data_pvc_owned_solely_by_helmrelease_and_wired_to_longhorn(self) -> None:
+        duplicates: list[str] = []
+        for path in sorted(CLUSTER_ROOT.rglob("*.yaml")):
+            if path.name.endswith(".enc.yaml"):
+                continue
+            for doc in load_docs(path):
+                meta = doc.get("metadata") or {}
+                if doc.get("kind") == "PersistentVolumeClaim" and meta.get("name") == "lldap-data":
+                    duplicates.append(str(path.relative_to(CLUSTER_ROOT)))
+        self.assertEqual(
+            duplicates,
+            [],
+            f"lldap-data PVC must be owned solely by LLDAP HelmRelease: {duplicates}",
         )
-        self.assertEqual(pvc["spec"].get("storageClassName"), "longhorn")
 
         lldap_hr = load_doc(
             CLUSTER_ROOT / "releases" / "apps" / "lldap.yaml",
             "HelmRelease",
             "lldap",
         )
-        storage_class = (
-            lldap_hr["spec"]["values"]
-            .get("lldap", {})
-            .get("persistence", {})
-            .get("storageClass")
-        )
-        self.assertEqual(storage_class, "longhorn")
+        persistence = lldap_hr["spec"]["values"].get("lldap", {}).get("persistence", {})
+        self.assertIs(persistence.get("enabled"), True)
+        self.assertEqual(persistence.get("storageClass"), "longhorn")
 
     def test_zot_manifest_excludes_helm_docs_table(self) -> None:
         zot_path = CLUSTER_ROOT / "releases" / "apps" / "zot.yaml"
@@ -333,6 +336,62 @@ class ManifestHygieneTests(unittest.TestCase):
             longhorn_policies,
             ["two_factor"],
             "Authelia must enforce two_factor policy for longhorn.xinfra.ru",
+        )
+
+    def test_forgejo_storage_pvc_owned_solely_by_standalone_manifest(self) -> None:
+        pvc = load_doc(
+            CLUSTER_ROOT / "releases" / "apps" / "pvcs.yaml",
+            "PersistentVolumeClaim",
+            "forgejo-storage-rwo",
+        )
+        self.assertEqual(pvc["metadata"]["namespace"], "developer-tools")
+        self.assertEqual(
+            (pvc["metadata"].get("annotations") or {}).get("kustomize.toolkit.fluxcd.io/prune"),
+            "disabled",
+        )
+
+        forgejo_hr = load_doc(
+            CLUSTER_ROOT / "releases" / "apps" / "forgejo.yaml",
+            "HelmRelease",
+            "forgejo",
+        )
+        persistence = forgejo_hr["spec"]["values"]["forgejo"]["persistence"]
+        self.assertEqual(persistence.get("claimName"), "forgejo-storage-rwo")
+        self.assertIs(persistence.get("enabled", True), True)
+        self.assertIs(
+            persistence.get("create"),
+            False,
+            "forgejo HelmRelease must disable chart-side PVC creation for forgejo-storage-rwo",
+        )
+
+    def test_forwardauth_authelia_owned_solely_by_authelia_helmrelease(self) -> None:
+        duplicates: list[str] = []
+        for path in sorted(CLUSTER_ROOT.rglob("*.yaml")):
+            if path.name.endswith(".enc.yaml"):
+                continue
+            for doc in load_docs(path):
+                meta = doc.get("metadata") or {}
+                if (
+                    doc.get("kind") == "Middleware"
+                    and meta.get("name") == "forwardauth-authelia"
+                ):
+                    duplicates.append(str(path.relative_to(CLUSTER_ROOT)))
+        self.assertEqual(
+            duplicates,
+            [],
+            "forwardauth-authelia Middleware must be owned solely by Authelia HelmRelease: "
+            f"{duplicates}",
+        )
+
+        authelia_hr = load_doc(
+            CLUSTER_ROOT / "releases" / "apps" / "authelia.yaml",
+            "HelmRelease",
+            "authelia",
+        )
+        self.assertIs(
+            authelia_hr["spec"]["values"]["ingress"]["traefikCRD"].get("enabled"),
+            True,
+            "authelia HelmRelease must render Traefik CRD Middlewares",
         )
 
     def test_authelia_omits_dead_prometheus_and_loki_rules(self) -> None:

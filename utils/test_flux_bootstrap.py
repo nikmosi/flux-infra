@@ -14,7 +14,6 @@ STAGES_FILE = CLUSTER_ROOT / "kustomizations" / "stages.yaml"
 
 TRAEFIK_CR_KINDS = {"Middleware", "TLSOption", "IngressRoute"}
 EXPECTED_CLUSTER_TRAEFIK_CRS = {
-    ("Middleware", "security", "forwardauth-authelia"),
     ("Middleware", "security", "forwardauth-authelia-cookie"),
     ("Middleware", "longhorn-system", "longhorn-buffering"),
     ("TLSOption", "networking", "mtls-strict"),

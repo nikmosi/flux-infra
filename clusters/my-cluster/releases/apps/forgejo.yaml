@@ -47,6 +47,8 @@ spec:
           memory: 1536Mi
 
       persistence:
+        enabled: true
+        create: false
         claimName: forgejo-storage-rwo
         size: 10Gi
         accessModes:
