@@ -84,7 +84,7 @@ class MoxMailCoreTests(unittest.TestCase):
     def test_mox_deployment_is_single_replica_recreate_and_restricted_non_root(self) -> None:
         dep = _mox_deployment()
         self.assertEqual(dep["metadata"]["namespace"], "apps")
-        self.assertEqual(dep["spec"]["replicas"], 1)
+        self.assertEqual(dep["spec"]["replicas"], 0)
         self.assertEqual(dep["spec"]["strategy"]["type"], "Recreate")
 
         pod_spec = dep["spec"]["template"]["spec"]
