@@ -29,6 +29,7 @@ resources:
 - minecraft-backup.yaml
 - minecraft-dashboard.yaml
 - minecraft.yaml
+- mox.yaml
 - ntfy.yaml
 - pgadmin.yaml
 - plane.yaml

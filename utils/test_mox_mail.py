@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Contract tests for the core Mox mail server deployment (issue #73)."""
+
+from __future__ import annotations
+
+import unittest
+from typing import Any
+
+from manifest_test_helpers import APPS_DIR, CLUSTER_ROOT, load_doc, load_docs
+
+MOX_MANIFEST = APPS_DIR / "mox.yaml"
+APPS_KUSTOMIZATION = APPS_DIR / "kustomization.yaml"
+MOX_SECRET = CLUSTER_ROOT / "secrets" / "mox.enc.yaml"
+MOX_SECRET_NAME = "mox-secrets"
+REQUIRED_SECRET_KEYS = (
+    "admin-password",
+    "nikmosi-password",
+    "cluster-smtp-password",
+)
+
+
+def _mox_deployment() -> dict[str, Any]:
+    return load_doc(MOX_MANIFEST, "Deployment", "mox")
+
+
+def _assert_restricted_container(container: dict[str, Any]) -> None:
+    sc = container.get("securityContext", {})
+    assert sc.get("runAsNonRoot") is True, f"{container['name']} must set runAsNonRoot: true"
+    assert sc.get("runAsUser") == 1000, f"{container['name']} must run as UID 1000"
+    assert sc.get("runAsGroup") == 1000, f"{container['name']} must run as GID 1000"
+    assert sc.get("allowPrivilegeEscalation") is False, (
+        f"{container['name']} must forbid privilege escalation"
+    )
+    assert sc.get("readOnlyRootFilesystem") is True, (
+        f"{container['name']} must use readOnlyRootFilesystem: true"
+    )
+    assert sc.get("capabilities", {}).get("drop") == ["ALL"], (
+        f"{container['name']} must drop ALL capabilities"
+    )
+
+
+class MoxMailCoreTests(unittest.TestCase):
+    def test_mox_listed_in_apps_kustomization(self) -> None:
+        kustomization = load_docs(APPS_KUSTOMIZATION)[0]
+        self.assertIn("mox.yaml", kustomization.get("resources", []))
+
+    def test_mox_pvc_uses_replicated_longhorn_storage_with_prune_disabled(self) -> None:
+        pvc = load_doc(MOX_MANIFEST, "PersistentVolumeClaim", "mox-data")
+        self.assertEqual(pvc["metadata"]["namespace"], "apps")
+        self.assertEqual(
+            pvc["metadata"].get("annotations", {}).get("kustomize.toolkit.fluxcd.io/prune"),
+            "disabled",
+        )
+        spec = pvc["spec"]
+        self.assertEqual(spec["accessModes"], ["ReadWriteOnce"])
+        self.assertEqual(spec["storageClassName"], "longhorn")
+        self.assertEqual(spec["resources"]["requests"]["storage"], "10Gi")
+
+    def test_mox_deployment_is_single_replica_recreate_and_restricted_non_root(self) -> None:
+        dep = _mox_deployment()
+        self.assertEqual(dep["metadata"]["namespace"], "apps")
+        self.assertEqual(dep["spec"]["replicas"], 1)
+        self.assertEqual(dep["spec"]["strategy"]["type"], "Recreate")
+
+        pod_spec = dep["spec"]["template"]["spec"]
+        pod_sc = pod_spec["securityContext"]
+        self.assertTrue(pod_sc.get("runAsNonRoot"))
+        self.assertEqual(pod_sc.get("runAsUser"), 1000)
+        self.assertEqual(pod_sc.get("runAsGroup"), 1000)
+        self.assertEqual(pod_sc.get("fsGroup"), 1000)
+        self.assertEqual(pod_sc.get("fsGroupChangePolicy"), "OnRootMismatch")
+        self.assertEqual(pod_sc.get("seccompProfile", {}).get("type"), "RuntimeDefault")
+
+        for init_container in pod_spec.get("initContainers", []):
+            _assert_restricted_container(init_container)
+
+        mox = next(c for c in pod_spec["containers"] if c["name"] == "mox")
+        _assert_restricted_container(mox)
+        self.assertEqual(mox["image"], "r.xmox.nl/mox:v0.0.18")
+        self.assertEqual(mox["resources"]["requests"]["memory"], "64Mi")
+        self.assertEqual(mox["resources"]["limits"]["memory"], "256Mi")
+
+        for probe_name in ("startupProbe", "readinessProbe", "livenessProbe"):
+            self.assertIn(probe_name, mox, f"mox container must define {probe_name}")
+
+        # Verify probes target the dedicated internal health endpoint on port 8010.
+        self.assertEqual(mox["readinessProbe"]["httpGet"]["path"], "/health")
+        self.assertEqual(mox["readinessProbe"]["httpGet"]["port"], 8010)
+        self.assertEqual(mox["livenessProbe"]["httpGet"]["path"], "/health")
+        self.assertEqual(mox["livenessProbe"]["httpGet"]["port"], 8010)
+
+    def test_mox_mounts_existing_wildcard_tls_secret_without_duplicate_certificate(self) -> None:
+        docs = load_docs(MOX_MANIFEST)
+        self.assertFalse(
+            any(d.get("kind") == "Certificate" for d in docs),
+            "must reuse wildcard-xinfra-ru-tls instead of creating a duplicate Certificate",
+        )
+
+        dep = _mox_deployment()
+        pod_spec = dep["spec"]["template"]["spec"]
+        tls_vol = next(v for v in pod_spec["volumes"] if v["name"] == "tls")
+        self.assertEqual(tls_vol["secret"]["secretName"], "wildcard-xinfra-ru-tls")
+
+        mox = next(c for c in pod_spec["containers"] if c["name"] == "mox")
+        tls_mount = next(m for m in mox["volumeMounts"] if m["name"] == "tls")
+        self.assertEqual(tls_mount["mountPath"], "/tls")
+        self.assertTrue(tls_mount.get("readOnly"))
+
+    def test_mox_config_templates_use_strict_tabs_and_configure_listeners_catchall_antispam(
+        self,
+    ) -> None:
+        cm = load_doc(MOX_MANIFEST, "ConfigMap", "mox-config-templates")
+        self.assertEqual(
+            cm["metadata"].get("annotations", {}).get("kustomize.toolkit.fluxcd.io/substitute"),
+            "disabled",
+        )
+
+        mox_conf: str = cm["data"]["mox.conf"]
+        domains_conf: str = cm["data"]["domains.conf"]
+
+        for name, content in (("mox.conf", mox_conf), ("domains.conf", domains_conf)):
+            for lineno, line in enumerate(content.splitlines(), start=1):
+                if line.startswith(" "):
+                    self.fail(f"{name}:{lineno} must use tab indentation, not leading spaces")
+
+        # Static listeners and TLS wiring.
+        self.assertIn("Hostname: mail.xinfra.ru", mox_conf)
+        self.assertIn("User: 1000", mox_conf)
+        self.assertIn("CertFile: /tls/tls.crt", mox_conf)
+        self.assertIn("KeyFile: /tls/tls.key", mox_conf)
+        self.assertIn("Port: 2525", mox_conf)
+        self.assertIn("Port: 1465", mox_conf)
+        self.assertIn("Port: 1993", mox_conf)
+        self.assertIn("Port: 1587", mox_conf)
+        self.assertIn("WebmailHTTP:", mox_conf)
+        self.assertIn("Port: 8080", mox_conf)
+        self.assertIn("AdminHTTP:", mox_conf)
+        self.assertIn("Port: 8081", mox_conf)
+        self.assertIn("MetricsHTTP:", mox_conf)
+        self.assertIn("Port: 8010", mox_conf)
+        self.assertIn("Forwarded: true", mox_conf)
+        self.assertIn("DNSBLs:", mox_conf)
+
+        # No placeholder passwords leaked into ConfigMap.
+        self.assertNotIn("CHANGE_ME", mox_conf)
+        self.assertNotIn("CHANGE_ME", domains_conf)
+
+        # Dynamic domain, mailbox, catch-all, antispam, and internal SMTP account.
+        self.assertIn("xinfra.ru:", domains_conf)
+        self.assertIn("nikmosi@xinfra.ru:", domains_conf)
+        self.assertIn("@xinfra.ru:", domains_conf)
+        self.assertIn("JunkFilter:", domains_conf)
+        self.assertIn("AutomaticJunkFlags:", domains_conf)
+        self.assertIn("cluster-smtp:", domains_conf)
+
+    def test_mox_internal_service_exposes_expected_ports_and_is_cluster_ip(self) -> None:
+        svc = load_doc(MOX_MANIFEST, "Service", "mox")
+        self.assertEqual(svc["metadata"]["namespace"], "apps")
+        self.assertEqual(svc["spec"]["type"], "ClusterIP")
+        self.assertEqual(svc["spec"]["selector"], {"app.kubernetes.io/name": "mox"})
+
+        port_map = {p["name"]: (p["port"], p["targetPort"]) for p in svc["spec"]["ports"]}
+        self.assertEqual(port_map["submission"], (587, 1587))
+        self.assertEqual(port_map["smtp"], (2525, 2525))
+        self.assertEqual(port_map["submissions"], (1465, 1465))
+        self.assertEqual(port_map["imaps"], (1993, 1993))
+        self.assertEqual(port_map["webmail"], (8080, 8080))
+        self.assertEqual(port_map["admin"], (8081, 8081))
+
+    def test_mox_secrets_are_sops_encrypted_and_wired_without_plaintext_values(self) -> None:
+        self.assertTrue(MOX_SECRET.exists(), f"missing {MOX_SECRET}")
+        doc = load_doc(MOX_SECRET, "Secret", MOX_SECRET_NAME)
+        self.assertEqual(doc["metadata"]["namespace"], "apps")
+        self.assertEqual(doc.get("type"), "Opaque")
+        self.assertIn("sops", doc, "mox.enc.yaml must contain SOPS metadata")
+
+        entries: dict[str, object] = {}
+        for field in ("data", "stringData"):
+            block = doc.get(field)
+            if isinstance(block, dict):
+                entries.update(block)
+
+        for key in REQUIRED_SECRET_KEYS:
+            self.assertIn(key, entries, f"missing encrypted key {key!r}")
+            self.assertTrue(str(entries[key]).startswith("ENC["), f"{key} must be SOPS-encrypted")
+
+        dep = _mox_deployment()
+        init_c = dep["spec"]["template"]["spec"]["initContainers"][0]
+        env_by_name = {e["name"]: e for e in init_c.get("env", [])}
+        for env_name, secret_key in (
+            ("MOX_ADMIN_PASSWORD", "admin-password"),
+            ("MOX_NIKMOSI_PASSWORD", "nikmosi-password"),
+            ("MOX_CLUSTER_SMTP_PASSWORD", "cluster-smtp-password"),
+        ):
+            self.assertIn(env_name, env_by_name)
+            self.assertNotIn("value", env_by_name[env_name])
+            self.assertEqual(
+                env_by_name[env_name]["valueFrom"]["secretKeyRef"],
+                {"name": MOX_SECRET_NAME, "key": secret_key},
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
