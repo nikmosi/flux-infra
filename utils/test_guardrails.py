@@ -83,6 +83,19 @@ def _make_kubeconform_stub_env(root: Path, log_file: Path) -> dict[str, str]:
     return env
 
 
+def _write_counting_yq_stub(bin_dir: Path, log_file: Path) -> None:
+    real_yq = shutil.which("yq")
+    assert real_yq is not None, "yq must be on PATH"
+    stub_yq = bin_dir / "yq"
+    stub_yq.write_text(
+        "#!/usr/bin/env bash\n"
+        f"printf 'call\\n' >> {shlex.quote(str(log_file))}\n"
+        f"exec {shlex.quote(real_yq)} \"$@\"\n",
+        encoding="utf-8",
+    )
+    stub_yq.chmod(0o755)
+
+
 def _flux_kustomization_yaml(name: str, path: str) -> str:
     return (
         "apiVersion: kustomize.toolkit.fluxcd.io/v1\n"
@@ -939,18 +952,9 @@ class SharedValidatorTests(unittest.TestCase):
                 files.append(path)
 
             log_file = root / "yq-calls.log"
-            real_yq = shutil.which("yq")
-            assert real_yq is not None, "yq must be on PATH"
             stub_bin = root / "bin"
             stub_bin.mkdir()
-            stub_yq = stub_bin / "yq"
-            stub_yq.write_text(
-                "#!/usr/bin/env bash\n"
-                f"printf 'call\\n' >> {shlex.quote(str(log_file))}\n"
-                f"exec {shlex.quote(real_yq)} \"$@\"\n",
-                encoding="utf-8",
-            )
-            stub_yq.chmod(0o755)
+            _write_counting_yq_stub(stub_bin, log_file)
             stub_kc = stub_bin / "kubeconform"
             stub_kc.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
             stub_kc.chmod(0o755)
@@ -1172,16 +1176,7 @@ class SharedValidatorTests(unittest.TestCase):
             log_file = root / "kubeconform.calls"
             yq_log = root / "yq.calls"
             env = _make_kubeconform_stub_env(root, log_file)
-            real_yq = shutil.which("yq")
-            assert real_yq is not None, "yq must be on PATH"
-            stub_yq = root / "bin" / "yq"
-            stub_yq.write_text(
-                "#!/usr/bin/env bash\n"
-                f"printf 'call\\n' >> {shlex.quote(str(yq_log))}\n"
-                f"exec {shlex.quote(real_yq)} \"$@\"\n",
-                encoding="utf-8",
-            )
-            stub_yq.chmod(0o755)
+            _write_counting_yq_stub(root / "bin", yq_log)
 
             infra = root / "clusters/demo/infra"
             infra.mkdir(parents=True)

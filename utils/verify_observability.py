@@ -124,12 +124,10 @@ def _parse_grid_pos(
 ) -> tuple[int, int, int, int] | None:
     if "gridPos" not in panel:
         return None
+    prefix = f"{label}: panel '{panel.get('title')}' (id={panel.get('id')})"
     grid = panel["gridPos"]
     if not isinstance(grid, dict):
-        errors.append(
-            f"{label}: panel '{panel.get('title')}' (id={panel.get('id')}) "
-            f"has invalid gridPos={grid!r} (expected object)"
-        )
+        errors.append(f"{prefix} has invalid gridPos={grid!r} (expected object)")
         return None
 
     coords: dict[str, int] = {}
@@ -137,22 +135,17 @@ def _parse_grid_pos(
     for axis in ("x", "y", "w", "h"):
         if axis in ("w", "h") and axis not in grid:
             errors.append(
-                f"{label}: panel '{panel.get('title')}' (id={panel.get('id')}) "
-                f"missing required gridPos.{axis} (expected positive integer)"
+                f"{prefix} missing required gridPos.{axis} (expected positive integer)"
             )
             invalid = True
             continue
         value = grid.get(axis, 0)
         if not _is_strict_int(value):
-            errors.append(
-                f"{label}: panel '{panel.get('title')}' (id={panel.get('id')}) "
-                f"has invalid gridPos.{axis}={value!r} (expected integer)"
-            )
+            errors.append(f"{prefix} has invalid gridPos.{axis}={value!r} (expected integer)")
             invalid = True
         elif axis in ("w", "h") and value <= 0:
             errors.append(
-                f"{label}: panel '{panel.get('title')}' (id={panel.get('id')}) "
-                f"has invalid gridPos.{axis}={value!r} (expected positive integer)"
+                f"{prefix} has invalid gridPos.{axis}={value!r} (expected positive integer)"
             )
             invalid = True
         else:

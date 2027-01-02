@@ -18,14 +18,6 @@ from manifest_test_helpers import REPO_ROOT, clean_git_env, run_git
 GATE_SCRIPT = REPO_ROOT / "utils" / "check_history_gate.py"
 
 
-def _clean_git_env() -> dict[str, str]:
-    return clean_git_env()
-
-
-def _git(repo: Path, *args: str) -> None:
-    run_git(repo, *args)
-
-
 def _run_gate(
     repo: Path,
     *,
@@ -36,7 +28,7 @@ def _run_gate(
         cfg_path = repo.parent / "gate-config.json"
         cfg_path.write_text(json.dumps(config), encoding="utf-8")
         cmd.extend(["--config", str(cfg_path)])
-    return subprocess.run(cmd, capture_output=True, text=True, check=False, env=_clean_git_env())
+    return subprocess.run(cmd, capture_output=True, text=True, check=False, env=clean_git_env())
 
 
 def _scan(
@@ -61,9 +53,9 @@ class HistoryGateTests(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.repo = Path(self._tmp.name) / "repo"
         self.repo.mkdir()
-        _git(self.repo, "init", "-b", "main")
-        _git(self.repo, "config", "user.name", "Test User")
-        _git(self.repo, "config", "user.email", "test@example.com")
+        run_git(self.repo, "init", "-b", "main")
+        run_git(self.repo, "config", "user.name", "Test User")
+        run_git(self.repo, "config", "user.email", "test@example.com")
 
     def test_accepts_clean_repository_history(self) -> None:
         (self.repo / "secret.enc.yaml").write_text(
@@ -77,8 +69,8 @@ class HistoryGateTests(unittest.TestCase):
             "  version: 3.13.1\n",
             encoding="utf-8",
         )
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "feat: add encrypted secret")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "feat: add encrypted secret")
 
         res = _run_gate(self.repo)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -93,8 +85,8 @@ class HistoryGateTests(unittest.TestCase):
             "  token: [unterminated\n",
             encoding="utf-8",
         )
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "feat: commit malformed secret yaml")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "feat: commit malformed secret yaml")
 
         findings = _scan(self.repo)
         combined = _format_findings(findings)
@@ -110,8 +102,8 @@ class HistoryGateTests(unittest.TestCase):
             "spec: [unterminated\n",
             encoding="utf-8",
         )
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "feat: commit malformed non-secret yaml")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "feat: commit malformed non-secret yaml")
 
         self.assertEqual(_scan(self.repo), [])
 
@@ -127,8 +119,8 @@ class HistoryGateTests(unittest.TestCase):
             "  token: {{ .Values.token }}\n",
             encoding="utf-8",
         )
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "feat: add top-level helm template secret")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "feat: add top-level helm template secret")
 
         self.assertEqual(_scan(self.repo), [])
 
@@ -156,8 +148,8 @@ class HistoryGateTests(unittest.TestCase):
             "  version: 3.13.1\n",
             encoding="utf-8",
         )
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "feat: add partially unencrypted sops secrets")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "feat: add partially unencrypted sops secrets")
 
         findings = _scan(self.repo)
         combined = _format_findings(findings)
@@ -180,8 +172,8 @@ class HistoryGateTests(unittest.TestCase):
             "  version: 3.13.1\n",
             encoding="utf-8",
         )
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "feat: add sops secret with empty and null values")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "feat: add sops secret with empty and null values")
 
         self.assertEqual(_scan(self.repo), [])
 
@@ -197,8 +189,8 @@ class HistoryGateTests(unittest.TestCase):
             "  version: 3.13.1\n",
             encoding="utf-8",
         )
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "feat: add sops secret with list data")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "feat: add sops secret with list data")
 
         findings = _scan(self.repo)
         combined = _format_findings(findings)
@@ -220,8 +212,8 @@ class HistoryGateTests(unittest.TestCase):
             "  version: 3.13.1\n",
             encoding="utf-8",
         )
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "feat: add secret with leak")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "feat: add secret with leak")
 
         secret_file.write_text(
             "apiVersion: v1\n"
@@ -234,8 +226,8 @@ class HistoryGateTests(unittest.TestCase):
             "  version: 3.13.1\n",
             encoding="utf-8",
         )
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "fix: remove annotation in head")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "fix: remove annotation in head")
 
         findings = _scan(self.repo)
         combined = _format_findings(findings)
@@ -257,8 +249,13 @@ class HistoryGateTests(unittest.TestCase):
             "  version: 3.13.1\n",
             encoding="utf-8",
         )
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "feat: add multiline encrypted last-applied-configuration")
+        run_git(self.repo, "add", ".")
+        run_git(
+            self.repo,
+            "commit",
+            "-m",
+            "feat: add multiline encrypted last-applied-configuration",
+        )
 
         self.assertEqual(_scan(self.repo), [])
 
@@ -292,8 +289,13 @@ class HistoryGateTests(unittest.TestCase):
             "  version: 3.13.1\n",
             encoding="utf-8",
         )
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "feat: add partially encrypted last-applied-configuration")
+        run_git(self.repo, "add", ".")
+        run_git(
+            self.repo,
+            "commit",
+            "-m",
+            "feat: add partially encrypted last-applied-configuration",
+        )
 
         findings = _scan(self.repo)
         combined = _format_findings(findings)
@@ -312,12 +314,12 @@ class HistoryGateTests(unittest.TestCase):
             "  token: '{{plaintext-token}}'\n",
             encoding="utf-8",
         )
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "feat: accidentally commit plaintext secret")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "feat: accidentally commit plaintext secret")
 
         secret_file.unlink()
-        _git(self.repo, "add", "-A")
-        _git(self.repo, "commit", "-m", "fix: delete secret")
+        run_git(self.repo, "add", "-A")
+        run_git(self.repo, "commit", "-m", "fix: delete secret")
 
         findings = _scan(self.repo)
         combined = _format_findings(findings)
@@ -325,10 +327,10 @@ class HistoryGateTests(unittest.TestCase):
         self.assertIn("plaintext-secret", combined)
 
     def test_rejects_forbidden_author_email_in_history(self) -> None:
-        _git(self.repo, "config", "user.email", "personal.user@example.org")
+        run_git(self.repo, "config", "user.email", "personal.user@example.org")
         (self.repo / "README.md").write_text("hello\n", encoding="utf-8")
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "docs: initial")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "docs: initial")
 
         config = check_history_gate.GateConfig(
             forbidden_emails=frozenset({"personal.user@example.org"})
@@ -342,8 +344,8 @@ class HistoryGateTests(unittest.TestCase):
         import re
 
         (self.repo / "config.yaml").write_text("endpoint: 198.51.100.42\n", encoding="utf-8")
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "feat: wire secret-vpn-workload")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "feat: wire secret-vpn-workload")
 
         config = check_history_gate.GateConfig(
             forbidden_literals=("198.51.100.42",),
@@ -361,12 +363,12 @@ class HistoryGateTests(unittest.TestCase):
         draft = self.repo / "docs" / "superpowers" / "plans" / "draft.md"
         draft.parent.mkdir(parents=True)
         draft.write_text("identical content\n", encoding="utf-8")
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "docs: add draft")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "docs: add draft")
 
         draft.unlink()
-        _git(self.repo, "add", "-A")
-        _git(self.repo, "commit", "-m", "chore: remove draft")
+        run_git(self.repo, "add", "-A")
+        run_git(self.repo, "commit", "-m", "chore: remove draft")
 
         config = check_history_gate.GateConfig(forbidden_path_globs=("docs/superpowers/*",))
         findings = _scan(self.repo, config=config)
@@ -378,8 +380,8 @@ class HistoryGateTests(unittest.TestCase):
         non_ascii = self.repo / "docs" / "секрет" / "план.md"
         non_ascii.parent.mkdir(parents=True)
         non_ascii.write_text("draft\n", encoding="utf-8")
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "docs: add non-ascii path")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "docs: add non-ascii path")
 
         config = check_history_gate.GateConfig(forbidden_path_globs=("docs/секрет/*",))
         findings = _scan(self.repo, config=config)
@@ -390,25 +392,25 @@ class HistoryGateTests(unittest.TestCase):
 
     def test_rejects_forbidden_path_introduced_in_merge_commit(self) -> None:
         (self.repo / "base.txt").write_text("base\n", encoding="utf-8")
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "chore: base")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "chore: base")
 
-        _git(self.repo, "checkout", "-b", "feature")
+        run_git(self.repo, "checkout", "-b", "feature")
         (self.repo / "feature.txt").write_text("feature\n", encoding="utf-8")
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "feat: branch commit")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "feat: branch commit")
 
-        _git(self.repo, "checkout", "main")
+        run_git(self.repo, "checkout", "main")
         (self.repo / "main.txt").write_text("main\n", encoding="utf-8")
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "chore: main commit")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "chore: main commit")
 
-        _git(self.repo, "merge", "--no-ff", "--no-commit", "feature")
+        run_git(self.repo, "merge", "--no-ff", "--no-commit", "feature")
         evil = self.repo / "docs" / "superpowers" / "evil-merge.md"
         evil.parent.mkdir(parents=True)
         evil.write_text("introduced during merge\n", encoding="utf-8")
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "merge: introduce forbidden path in merge commit")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "merge: introduce forbidden path in merge commit")
 
         config = check_history_gate.GateConfig(forbidden_path_globs=("docs/superpowers/*",))
         findings = _scan(self.repo, config=config)
@@ -422,17 +424,17 @@ class HistoryGateTests(unittest.TestCase):
             "apiVersion: v1\nkind: Secret\nmetadata:\n  name: bad\nstringData:\n  k: v\n",
             encoding="utf-8",
         )
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "feat: leak")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "feat: leak")
 
         clean_repo = Path(self._tmp.name) / "clean-repo"
         clean_repo.mkdir()
-        _git(clean_repo, "init", "-b", "main")
-        _git(clean_repo, "config", "user.name", "Test User")
-        _git(clean_repo, "config", "user.email", "test@example.com")
+        run_git(clean_repo, "init", "-b", "main")
+        run_git(clean_repo, "config", "user.name", "Test User")
+        run_git(clean_repo, "config", "user.email", "test@example.com")
         (clean_repo / "README.md").write_text("ok\n", encoding="utf-8")
-        _git(clean_repo, "add", ".")
-        _git(clean_repo, "commit", "-m", "docs: clean")
+        run_git(clean_repo, "add", ".")
+        run_git(clean_repo, "commit", "-m", "docs: clean")
 
         res = subprocess.run(
             [
@@ -447,7 +449,7 @@ class HistoryGateTests(unittest.TestCase):
             capture_output=True,
             text=True,
             check=False,
-            env=_clean_git_env(),
+            env=clean_git_env(),
         )
         self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn(f"FAIL: 1 history gate finding(s) in {self.repo}", res.stderr)
@@ -463,12 +465,12 @@ class HistoryGateTests(unittest.TestCase):
             encoding="utf-8",
         )
         (self.repo / "notes.txt").write_text("endpoint: 198.51.100.99\n", encoding="utf-8")
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "feat: add mixed blobs")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "feat: add mixed blobs")
 
         secret_file.unlink()
-        _git(self.repo, "add", "-A")
-        _git(self.repo, "commit", "-m", "fix: remove secret")
+        run_git(self.repo, "add", "-A")
+        run_git(self.repo, "commit", "-m", "fix: remove secret")
 
         config = check_history_gate.GateConfig(forbidden_literals=("198.51.100.99",))
         with (
@@ -512,7 +514,7 @@ class HistoryGateTests(unittest.TestCase):
         )
 
     def test_handles_empty_commit_without_blobs(self) -> None:
-        _git(self.repo, "commit", "--allow-empty", "-m", "chore: empty")
+        run_git(self.repo, "commit", "--allow-empty", "-m", "chore: empty")
         findings = check_history_gate.scan_repository(
             self.repo,
             check_history_gate.GateConfig(),
@@ -535,8 +537,8 @@ class HistoryGateTests(unittest.TestCase):
 
     def _commit_clean_readme(self) -> None:
         (self.repo / "README.md").write_text("clean\n", encoding="utf-8")
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "docs: clean")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "docs: clean")
 
     def test_trufflehog_clean_exit_passes_gate(self) -> None:
         self._commit_clean_readme()
@@ -612,12 +614,12 @@ class HistoryGateTests(unittest.TestCase):
         # newer commit so rev-list --objects --all attributes the shared SHA to templates/.
         (self.repo / "clusters").mkdir()
         (self.repo / "clusters" / "z-secret.yaml").write_text(plaintext_secret, encoding="utf-8")
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "feat: add cluster secret blob")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "feat: add cluster secret blob")
         (self.repo / "templates").mkdir()
         (self.repo / "templates" / "a-secret.yaml").write_text(plaintext_secret, encoding="utf-8")
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "feat: duplicate secret blob under templates")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "feat: duplicate secret blob under templates")
 
         findings = _scan(self.repo)
         combined = _format_findings(findings)
@@ -628,8 +630,8 @@ class HistoryGateTests(unittest.TestCase):
 
     def test_loads_json_config_via_cli(self) -> None:
         (self.repo / "app.yaml").write_text("host: internal.example.test\n", encoding="utf-8")
-        _git(self.repo, "add", ".")
-        _git(self.repo, "commit", "-m", "feat: add forbidden literal")
+        run_git(self.repo, "add", ".")
+        run_git(self.repo, "commit", "-m", "feat: add forbidden literal")
 
         res = _run_gate(
             self.repo,
@@ -646,12 +648,12 @@ class HistoryGateTests(unittest.TestCase):
     def test_trufflehog_uses_file_uri_for_paths_with_spaces(self) -> None:
         spaced_repo = Path(self._tmp.name) / "repo with spaces"
         spaced_repo.mkdir()
-        _git(spaced_repo, "init", "-b", "main")
-        _git(spaced_repo, "config", "user.name", "Test User")
-        _git(spaced_repo, "config", "user.email", "test@example.com")
+        run_git(spaced_repo, "init", "-b", "main")
+        run_git(spaced_repo, "config", "user.name", "Test User")
+        run_git(spaced_repo, "config", "user.email", "test@example.com")
         (spaced_repo / "README.md").write_text("clean\n", encoding="utf-8")
-        _git(spaced_repo, "add", ".")
-        _git(spaced_repo, "commit", "-m", "docs: clean")
+        run_git(spaced_repo, "add", ".")
+        run_git(spaced_repo, "commit", "-m", "docs: clean")
 
         captured: list[list[str]] = []
 
