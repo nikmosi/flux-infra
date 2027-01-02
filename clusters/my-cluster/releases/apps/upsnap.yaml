@@ -73,7 +73,7 @@ spec:
                 - ALL
           env:
             - name: TZ
-              value: Asia/Novosibirsk
+              value: ${TIMEZONE}
             - name: UPSNAP_SCAN_RANGE
               value: 192.168.3.0/24
             - name: UPSNAP_PING_PRIVILEGED

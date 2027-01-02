@@ -149,6 +149,17 @@ class StorageProtectionTests(unittest.TestCase):
         self.assertEqual(default_flag, "false")
 
     def test_longhorn_declares_scheduled_s3_backup_recurring_job(self) -> None:
+        longhorn_hr = load_doc(
+            OPERATORS_DIR / "longhorn.yaml",
+            "HelmRelease",
+            "longhorn",
+        )
+        self.assertNotIn(
+            "defaultBackupStore",
+            longhorn_hr["spec"]["values"],
+            "Longhorn BackupTarget CR in apps/longhorn.yaml is the single source of truth",
+        )
+
         backup_target = load_doc(APPS_DIR / "longhorn.yaml", "BackupTarget", "default")
         target_spec: dict[str, Any] = backup_target.get("spec") or {}
         self.assertTrue(

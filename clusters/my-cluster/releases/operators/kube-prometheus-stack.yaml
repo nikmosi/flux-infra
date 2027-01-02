@@ -191,7 +191,7 @@ spec:
       deploymentStrategy:
         type: Recreate
       defaultDashboardsEnabled: true
-      defaultDashboardsTimezone: Asia/Novosibirsk
+      defaultDashboardsTimezone: ${TIMEZONE}
 
       admin:
         existingSecret: grafana-admin
@@ -813,7 +813,7 @@ spec:
                     - /app/adapter.py
                   env:
                     - name: TZ
-                      value: Asia/Novosibirsk
+                      value: ${TIMEZONE}
                     - name: NTFY_URL
                       value: http://ntfy.apps.svc.cluster.local/
                     - name: NTFY_TOPIC

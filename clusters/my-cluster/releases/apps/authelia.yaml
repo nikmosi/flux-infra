@@ -61,7 +61,7 @@ spec:
         type: Recreate
       env:
         - name: TZ
-          value: Asia/Novosibirsk
+          value: ${TIMEZONE}
       resources:
         requests:
           cpu: 50m

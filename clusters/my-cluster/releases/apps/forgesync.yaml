@@ -24,19 +24,6 @@ spec:
     defaults:
       exclude:
         - "^(flux-infra|flux-private|apps-charts)(-archive)?$"
-    podSecurityContext:
-      runAsNonRoot: true
-      runAsUser: 1000
-      runAsGroup: 1000
-      fsGroup: 1000
-      seccompProfile:
-        type: RuntimeDefault
-    securityContext:
-      allowPrivilegeEscalation: false
-      readOnlyRootFilesystem: true
-      capabilities:
-        drop:
-          - ALL
     targets:
       github:
         enabled: true
@@ -44,7 +31,7 @@ spec:
         target: "github"
         env:
           - name: TZ
-            value: Asia/Novosibirsk
+            value: ${TIMEZONE}
           - name: SOURCE_TOKEN
             valueFrom:
               secretKeyRef:
@@ -65,7 +52,7 @@ spec:
         target: "codeberg"
         env:
           - name: TZ
-            value: Asia/Novosibirsk
+            value: ${TIMEZONE}
           - name: SOURCE_TOKEN
             valueFrom:
               secretKeyRef:

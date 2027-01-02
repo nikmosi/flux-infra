@@ -275,7 +275,7 @@ spec:
             - name: MOXCONF
               value: /mox/config/mox.conf
             - name: TZ
-              value: Asia/Novosibirsk
+              value: ${TIMEZONE}
           ports:
             - name: smtp
               containerPort: 2525

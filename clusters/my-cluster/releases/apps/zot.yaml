@@ -251,7 +251,7 @@ spec:
       storageClassName: longhorn
     env:
       - name: TZ
-        value: "Asia/Novosibirsk"
+        value: "${TIMEZONE}"
     resources:
       requests:
         cpu: 15m

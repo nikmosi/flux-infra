@@ -18,4 +18,4 @@ spec:
     locust:
       loadtest:
         environment:
-          TZ: Asia/Novosibirsk
+          TZ: ${TIMEZONE}

@@ -12,16 +12,6 @@ spec:
   rabbitmqClusterReference:
     name: lab-rabbitmq
 ---
-apiVersion: rabbitmq.com/v1beta1
-kind: Vhost
-metadata:
-  name: lab-rabbitmq-vhost-twitch-sub-bot
-  namespace: messaging
-spec:
-  name: twitch-sub-bot
-  rabbitmqClusterReference:
-    name: lab-rabbitmq
----
 # ==============================================================================
 # Users
 # ==============================================================================
@@ -36,17 +26,6 @@ spec:
   importCredentialsSecret:
     name: plane-rabbitmq-user
 ---
-apiVersion: rabbitmq.com/v1beta1
-kind: User
-metadata:
-  name: lab-rabbitmq-user-twitch-sub-bot
-  namespace: messaging
-spec:
-  rabbitmqClusterReference:
-    name: lab-rabbitmq
-  importCredentialsSecret:
-    name: twitch-sub-bot-rabbitmq-user
----
 # ==============================================================================
 # Permissions
 # ==============================================================================
@@ -59,22 +38,6 @@ spec:
   vhost: plane
   userReference:
     name: lab-rabbitmq-user-plane
-  permissions:
-    configure: ".*"
-    write: ".*"
-    read: ".*"
-  rabbitmqClusterReference:
-    name: lab-rabbitmq
----
-apiVersion: rabbitmq.com/v1beta1
-kind: Permission
-metadata:
-  name: lab-rabbitmq-perm-twitch-sub-bot
-  namespace: messaging
-spec:
-  vhost: twitch-sub-bot
-  userReference:
-    name: lab-rabbitmq-user-twitch-sub-bot
   permissions:
     configure: ".*"
     write: ".*"
