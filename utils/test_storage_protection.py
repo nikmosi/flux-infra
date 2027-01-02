@@ -117,7 +117,6 @@ class StorageProtectionTests(unittest.TestCase):
     def test_critical_pvcs_use_replicated_longhorn(self) -> None:
         critical = {
             ("apps", "immich-library"): APPS_DIR / "immich.yaml",
-            ("security", "lldap-data"): APPS_DIR / "pvcs.yaml",
         }
         for (namespace, name), path in critical.items():
             pvc = load_doc(path, "PersistentVolumeClaim", name)
@@ -127,6 +126,24 @@ class StorageProtectionTests(unittest.TestCase):
                 "longhorn",
                 f"{namespace}/{name} must use the 3-replica longhorn StorageClass",
             )
+
+        lldap_hr = load_doc(APPS_DIR / "lldap.yaml", "HelmRelease", "lldap")
+        lldap_persistence = lldap_hr["spec"]["values"]["lldap"]["persistence"]
+        self.assertIs(lldap_persistence.get("enabled"), True)
+        self.assertEqual(
+            lldap_persistence.get("storageClass"),
+            "longhorn",
+            "security/lldap-data must use the 3-replica longhorn StorageClass",
+        )
+        pvcs_docs = load_docs(APPS_DIR / "pvcs.yaml")
+        self.assertFalse(
+            any(
+                doc.get("kind") == "PersistentVolumeClaim"
+                and (doc.get("metadata") or {}).get("name") == "lldap-data"
+                for doc in pvcs_docs
+            ),
+            "lldap-data must not be duplicated in releases/apps/pvcs.yaml",
+        )
 
     def test_default_storage_class_is_replicated_longhorn(self) -> None:
         longhorn_hr = load_doc(
