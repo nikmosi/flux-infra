@@ -517,6 +517,15 @@ class ManifestHygieneTests(unittest.TestCase):
             "helmrelease-defaults.yaml patches must stay byte-for-byte identical",
         )
 
+    def test_longhorn_chart_version_and_reclaim_policy(self) -> None:
+        hr = load_doc(
+            CLUSTER_ROOT / "releases" / "operators" / "longhorn.yaml",
+            "HelmRelease",
+            "longhorn",
+        )
+        self.assertEqual(hr["spec"]["chart"]["spec"]["version"], "1.13.1")
+        self.assertEqual(hr["spec"]["values"]["persistence"]["reclaimPolicy"], "Retain")
+
 
 if __name__ == "__main__":
     unittest.main()
