@@ -412,22 +412,71 @@ class ManifestHygieneTests(unittest.TestCase):
                 f"dead Authelia access_control rule for {dead_domain} must be removed",
             )
 
-    def test_rabbitmq_topology_removes_unused_twitch_sub_bot_resources(self) -> None:
+    def test_rabbitmq_topology_declares_plane_and_twitch_sub_bot_resources(self) -> None:
         topo_path = CLUSTER_ROOT / "releases" / "apps" / "rabbitmq-topology.yaml"
         docs = load_docs(topo_path)
-        names = {(doc.get("kind"), doc.get("metadata", {}).get("name")) for doc in docs}
-        for dead in (
-            ("Vhost", "lab-rabbitmq-vhost-twitch-sub-bot"),
-            ("User", "lab-rabbitmq-user-twitch-sub-bot"),
-            ("Permission", "lab-rabbitmq-perm-twitch-sub-bot"),
-        ):
-            self.assertNotIn(dead, names, f"unused RabbitMQ resource remains: {dead}")
-        for active in (
-            ("Vhost", "lab-rabbitmq-vhost-plane"),
-            ("User", "lab-rabbitmq-user-plane"),
-            ("Permission", "lab-rabbitmq-perm-plane"),
-        ):
-            self.assertIn(active, names, f"active RabbitMQ resource missing: {active}")
+        by_key = {
+            (doc.get("kind"), doc.get("metadata", {}).get("name")): doc
+            for doc in docs
+        }
+        expected_tenants = (
+            ("plane", "plane-rabbitmq-user"),
+            ("twitch-sub-bot", "twitch-sub-bot-rabbitmq-user"),
+        )
+        for tenant, secret_name in expected_tenants:
+            vhost_name = f"lab-rabbitmq-vhost-{tenant}"
+            user_name = f"lab-rabbitmq-user-{tenant}"
+            perm_name = f"lab-rabbitmq-perm-{tenant}"
+
+            self.assertIn(
+                ("Vhost", vhost_name),
+                by_key,
+                f"active RabbitMQ Vhost missing: {vhost_name}",
+            )
+            vhost = by_key[("Vhost", vhost_name)]
+            self.assertEqual(vhost["metadata"].get("namespace"), "messaging")
+            self.assertEqual(vhost["spec"].get("name"), tenant)
+            self.assertEqual(
+                vhost["spec"].get("rabbitmqClusterReference", {}).get("name"),
+                "lab-rabbitmq",
+            )
+
+            self.assertIn(
+                ("User", user_name),
+                by_key,
+                f"active RabbitMQ User missing: {user_name}",
+            )
+            user = by_key[("User", user_name)]
+            self.assertEqual(user["metadata"].get("namespace"), "messaging")
+            self.assertEqual(
+                user["spec"].get("rabbitmqClusterReference", {}).get("name"),
+                "lab-rabbitmq",
+            )
+            self.assertEqual(
+                user["spec"].get("importCredentialsSecret", {}).get("name"),
+                secret_name,
+            )
+
+            self.assertIn(
+                ("Permission", perm_name),
+                by_key,
+                f"active RabbitMQ Permission missing: {perm_name}",
+            )
+            perm = by_key[("Permission", perm_name)]
+            self.assertEqual(perm["metadata"].get("namespace"), "messaging")
+            self.assertEqual(perm["spec"].get("vhost"), tenant)
+            self.assertEqual(
+                perm["spec"].get("userReference", {}).get("name"),
+                user_name,
+            )
+            self.assertEqual(
+                perm["spec"].get("permissions"),
+                {"configure": ".*", "write": ".*", "read": ".*"},
+            )
+            self.assertEqual(
+                perm["spec"].get("rabbitmqClusterReference", {}).get("name"),
+                "lab-rabbitmq",
+            )
 
     def test_substituted_stages_use_timezone_variable(self) -> None:
         offenders: list[str] = []
