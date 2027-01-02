@@ -28,13 +28,20 @@ from pathlib import Path, PurePosixPath
 # Optional Rich integration for pretty formatting
 try:
     from rich.console import Console
+    from rich.markup import escape as _rich_markup_escape
     from rich.table import Table
 
     HAS_RICH = True
     console = Console()
+
+    def rich_escape(value: str) -> str:
+        return _rich_markup_escape(value)
 except ImportError:
     HAS_RICH = False
     console = None  # type: ignore[assignment]
+
+    def rich_escape(value: str) -> str:
+        return value
 
 
 # Default locations
@@ -198,7 +205,7 @@ def check_7z_installed() -> str:
 def list_archive_entries(seven_z: str, archive_path: Path) -> list[ArchiveEntry]:
     """Parse listing of 7z archive using `7z l -slt`."""
     cmd = [seven_z, "l", "-slt", str(archive_path)]
-    result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", check=True)
 
     entries: list[ArchiveEntry] = []
     lines = result.stdout.splitlines()
@@ -250,7 +257,7 @@ def parse_packwiz_index(seven_z: str, archive_path: Path) -> dict[str, PackwizMo
             str(archive_path),
             "mods/.index/*.pw.toml",
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
         if res.returncode != 0:
             raise RuntimeError(f"Failed to extract .index from {archive_path}: {res.stderr}")
 
@@ -345,14 +352,18 @@ def _atomic_write_bytes(dest: Path, data: bytes) -> None:
         dir=dest.parent,
     )
     tmp_path = Path(tmp_name)
+    fd_open = True
     try:
         with os.fdopen(fd, "wb") as f:
+            fd_open = False
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp_path, 0o644)
         os.replace(tmp_path, dest)
     except BaseException:
+        if fd_open:
+            os.close(fd)
         tmp_path.unlink(missing_ok=True)
         raise
 
@@ -390,16 +401,23 @@ def download_utility(
             req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=20) as resp:
                 data = resp.read()
-                if not data.startswith(b"PK\x03\x04"):
+                if not data.startswith((b"PK\x03\x04", b"PK\x05\x06")):
                     raise ValueError(f"Downloaded file from {url} is not a valid JAR/ZIP archive")
 
-                # Infer final filename if redirected and matches jar
+                # Infer final filename if redirected and matches a safe jar name
                 final_url = resp.geturl()
-                final_name = Path(urllib.parse.unquote(urllib.parse.urlparse(final_url).path)).name
-                if final_name.endswith(".jar") and "download" not in final_name:
-                    dest_file = target_dir / final_name
-                else:
-                    dest_file = target_path
+                raw_final_path = urllib.parse.unquote(urllib.parse.urlparse(final_url).path)
+                final_name = PurePosixPath(raw_final_path).name
+                is_safe_jar = (
+                    bool(final_name)
+                    and ".." not in raw_final_path.split("/")
+                    and "\\" not in raw_final_path
+                    and "\x00" not in raw_final_path
+                    and final_name not in {".", ".."}
+                    and final_name.endswith(".jar")
+                    and "download" not in final_name.lower()
+                )
+                dest_file = (target_dir / final_name) if is_safe_jar else target_path
 
                 _atomic_write_bytes(dest_file, data)
 
@@ -449,7 +467,7 @@ def extract_server_mods(
     list_file_path: str | None = None
     try:
         with tempfile.NamedTemporaryFile(
-            "w", prefix="extract_list_", suffix=".txt", delete=False
+            "w", prefix="extract_list_", suffix=".txt", encoding="utf-8", delete=False
         ) as list_file:
             for entry in entries_to_extract:
                 list_file.write(f"{entry.path}\n")
@@ -465,7 +483,7 @@ def extract_server_mods(
             f"@{list_file_path}",
         ]
         start_time = time.time()
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
         elapsed = time.time() - start_time
 
         if res.returncode != 0:
@@ -528,6 +546,9 @@ def patch_mod_incompatibilities(target_dir: Path) -> None:
     for create_jar in sorted(target_dir.glob("create-*.jar")):
         if not create_jar.is_file():
             continue
+        with zipfile.ZipFile(create_jar, "r") as zin:
+            if not any(item.filename in bad_files for item in zin.infolist()):
+                continue
         fd, tmp_name = tempfile.mkstemp(
             prefix=f".{create_jar.name}.",
             suffix=".tmp",
@@ -637,7 +658,7 @@ def upload_via_rsync_or_scp(source_dir: Path, remote_dest: str, dry_run: bool = 
 
     has_rsync = bool(shutil.which("rsync"))
     if has_rsync:
-        cmd = ["rsync", "-avz", "--progress", src, dest]
+        cmd = ["rsync", "-avz", "--progress", "--exclude=.*", src, dest]
     else:
         items = (
             sorted(str(p) for p in source_dir.iterdir() if not p.name.startswith("."))
@@ -696,8 +717,10 @@ def print_summary(
         table_summary.add_column("Category", style="cyan")
         table_summary.add_column("Count / Details", style="bold white")
 
-        table_summary.add_row("Source Archive", f"{archive_path} ({arch_size_mb:.1f} MB)")
-        table_summary.add_row("Target Directory", str(target_dir))
+        table_summary.add_row(
+            "Source Archive", f"{rich_escape(str(archive_path))} ({arch_size_mb:.1f} MB)"
+        )
+        table_summary.add_row("Target Directory", rich_escape(str(target_dir)))
         table_summary.add_row("Packwiz Indexed Mods", str(filter_res.total_index_mods))
         table_summary.add_row(
             "[bold red]Client-Only Mods Excluded[/]",
@@ -715,14 +738,14 @@ def print_summary(
         )
         table_summary.add_row(
             "[bold cyan]Server Utility Mods Added[/]",
-            f"[bold cyan]{total_utilities}[/] ({utils_names})",
+            f"[bold cyan]{total_utilities}[/] ({rich_escape(utils_names)})",
         )
         table_summary.add_row(
             "[bold magenta]Total Server Mods Prepared[/]",
             f"[bold magenta]{total_final}[/] mods",
         )
         if upload_dest:
-            table_summary.add_row("Upload Destination", upload_dest)
+            table_summary.add_row("Upload Destination", rich_escape(upload_dest))
 
         console.print(table_summary)
 
@@ -736,7 +759,7 @@ def print_summary(
         table_client.add_column("Jar Filename", style="dim white")
 
         for idx, mod in enumerate(sorted(filter_res.client_mods_excluded, key=lambda m: m.name), 1):
-            table_client.add_row(str(idx), mod.name, mod.filename)
+            table_client.add_row(str(idx), rich_escape(mod.name), rich_escape(mod.filename))
 
         console.print(table_client)
 
@@ -750,7 +773,9 @@ def print_summary(
         table_utils.add_column("Target Filename", style="dim cyan")
 
         for u in utilities:
-            table_utils.add_row(u.name, u.purpose, u.default_filename)
+            table_utils.add_row(
+                rich_escape(u.name), rich_escape(u.purpose), rich_escape(u.default_filename)
+            )
 
         console.print(table_utils)
 
@@ -763,7 +788,9 @@ def print_summary(
             table_unindexed.add_column("Filename", style="white")
             table_unindexed.add_column("Size (KB)", justify="right", style="dim")
             for idx, entry in enumerate(filter_res.unindexed_server_mods, 1):
-                table_unindexed.add_row(str(idx), entry.filename, f"{entry.size // 1024:,}")
+                table_unindexed.add_row(
+                    str(idx), rich_escape(entry.filename), f"{entry.size // 1024:,}"
+                )
             console.print(table_unindexed)
 
     else:
