@@ -92,6 +92,15 @@ class ManifestHygieneTests(unittest.TestCase):
             },
         )
 
+    def test_traefik_uses_create_replace_crds(self) -> None:
+        hr = load_doc(
+            CLUSTER_ROOT / "infrastructure" / "traefik" / "traefik-helmrelease.yaml",
+            "HelmRelease",
+            "traefik",
+        )
+        self.assertEqual(hr["spec"]["install"].get("crds"), "CreateReplace")
+        self.assertEqual(hr["spec"]["upgrade"].get("crds"), "CreateReplace")
+
     def test_all_helm_repositories_are_referenced(self) -> None:
         # Checks the Public GitOps Contour only (Private Operational Overlay is out of repo).
         declared = _resource_names(
@@ -516,6 +525,14 @@ class ManifestHygieneTests(unittest.TestCase):
             ops_patch,
             "helmrelease-defaults.yaml patches must stay byte-for-byte identical",
         )
+
+    def test_longhorn_retains_pvcs(self) -> None:
+        hr = load_doc(
+            CLUSTER_ROOT / "releases" / "operators" / "longhorn.yaml",
+            "HelmRelease",
+            "longhorn",
+        )
+        self.assertEqual(hr["spec"]["values"]["persistence"].get("reclaimPolicy"), "Retain")
 
 
 if __name__ == "__main__":
