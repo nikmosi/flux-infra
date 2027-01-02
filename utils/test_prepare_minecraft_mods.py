@@ -377,6 +377,70 @@ class DownloadUtilityTests(unittest.TestCase):
             self.assertEqual([p.name for p in target.iterdir()], ["other.jar"])
             self.assertEqual(existing.read_bytes(), b"PK\x03\x04old")
 
+    def test_rejects_traversal_redirect_filename_and_uses_default(self) -> None:
+        url = "https://example.com/download"
+        redirected = "https://example.com/..%2Fevil.jar"
+        util = MOD.UtilityMod(
+            name="Safe Mod",
+            purpose="Testing",
+            default_filename="safe-1.0.jar",
+            filename_pattern=r"^safe-.*\.jar$",
+            urls=[url],
+        )
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(
+                MOD.urllib.request,
+                "urlopen",
+                return_value=_FakeHTTPResponse(redirected, b"PK\x03\x04safe"),
+            ),
+        ):
+            target = Path(tmp) / "mods"
+            ok, _msg, path = MOD.download_utility(util, target)
+
+            self.assertTrue(ok)
+            self.assertEqual(path, target / "safe-1.0.jar")
+            self.assertEqual([p.name for p in target.iterdir()], ["safe-1.0.jar"])
+
+    def test_accepts_empty_zip_magic_bytes(self) -> None:
+        url = "https://example.com/empty-1.0.jar"
+        util = MOD.UtilityMod(
+            name="Empty Zip Mod",
+            purpose="Testing",
+            default_filename="empty-1.0.jar",
+            filename_pattern=r"^empty-.*\.jar$",
+            urls=[url],
+        )
+        payload = b"PK\x05\x06" + b"\x00" * 18
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(
+                MOD.urllib.request,
+                "urlopen",
+                return_value=_FakeHTTPResponse(url, payload),
+            ),
+        ):
+            target = Path(tmp)
+            ok, _msg, path = MOD.download_utility(util, target)
+
+            self.assertTrue(ok)
+            self.assertEqual(path, target / "empty-1.0.jar")
+
+    def test_atomic_write_closes_fd_when_fdopen_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "mod.jar"
+            with (
+                patch.object(MOD.os, "fdopen", side_effect=OSError("fdopen failed")),
+                patch.object(MOD.os, "close", wraps=MOD.os.close) as close_mock,
+                self.assertRaises(OSError),
+            ):
+                MOD._atomic_write_bytes(dest, b"PK\x03\x04data")
+
+            close_mock.assert_called_once()
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
 
 class UploadViaRsyncOrScpTests(unittest.TestCase):
     def test_uses_rsync_when_available(self) -> None:
@@ -394,7 +458,7 @@ class UploadViaRsyncOrScpTests(unittest.TestCase):
 
             self.assertTrue(ok)
             run_mock.assert_called_once_with(
-                ["rsync", "-avz", "--progress", f"{src}/", "host:/data/mods/"]
+                ["rsync", "-avz", "--progress", "--exclude=.*", f"{src}/", "host:/data/mods/"]
             )
 
     def test_scp_fallback_expands_files_without_literal_glob(self) -> None:
@@ -757,12 +821,30 @@ class PatchModIncompatibilitiesTests(unittest.TestCase):
                 output.index("create-extra-1.0.jar"),
             )
 
+    def test_skips_rewriting_clean_jar(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            clean_jar = target / "create-clean-1.0.jar"
+            self._write_jar(clean_jar, {"META-INF/mods.toml": b"clean"})
+
+            with (
+                patch.object(MOD.tempfile, "mkstemp", side_effect=AssertionError("unexpected tmp")),
+                patch.object(MOD.os, "replace", side_effect=AssertionError("unexpected replace")),
+            ):
+                MOD.patch_mod_incompatibilities(target)
+
+            self.assertEqual([p.name for p in target.iterdir()], ["create-clean-1.0.jar"])
+
     def test_corrupt_zip_cleans_up_temp_file_without_jar_suffix(self) -> None:
+        bad_recipe = "data/create/recipes/blasting/silver_ingot_compat_galosphere.json"
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp)
             corrupt = target / "create-broken-1.0.jar"
             # Valid zip structure with corrupted member payload so ZipFile opens and fails mid-read.
-            self._write_jar(corrupt, {"META-INF/mods.toml": b"hello world payload"})
+            self._write_jar(
+                corrupt,
+                {"META-INF/mods.toml": b"hello world payload", bad_recipe: b"{}"},
+            )
             raw = bytearray(corrupt.read_bytes())
             payload_pos = raw.index(b"hello world payload")
             raw[payload_pos] ^= 0xFF
@@ -1060,6 +1142,63 @@ class PrintSummaryTests(unittest.TestCase):
                     utilities=[],
                 )
             self.assertIn("0 (none)", ascii_empty_buf.getvalue())
+
+    def test_escapes_bracketed_names_in_rich_summary_without_markup_error(self) -> None:
+        from rich.console import Console
+
+        bracketed_util = MOD.UtilityMod(
+            name="Util [bold",
+            purpose="Testing [red]tag[/]",
+            default_filename="util-[1.20.1].jar",
+            filename_pattern=r"^util-.*\.jar$",
+            urls=["https://example.com/util.jar"],
+        )
+        filter_res = MOD.FilterResult(
+            total_index_mods=1,
+            client_mods_excluded=[
+                MOD.PackwizMod(
+                    slug="bad",
+                    name="Mod [/red]",
+                    filename="mod-[client].jar",
+                    side="client",
+                )
+            ],
+            unindexed_server_mods=[
+                MOD.ArchiveEntry(
+                    path="mods/extra-[1.0].jar",
+                    filename="extra-[1.0].jar",
+                    size=2048,
+                    is_dir=False,
+                )
+            ],
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "mods-[pack].7z"
+            archive.write_bytes(b"7z")
+            target = Path(tmp) / "out-[dir]"
+
+            rich_buf = io.StringIO()
+            test_console = Console(file=rich_buf, width=200, force_terminal=False)
+            with (
+                patch.object(MOD, "HAS_RICH", True),
+                patch.object(MOD, "console", test_console),
+            ):
+                MOD.print_summary(
+                    archive_path=archive,
+                    target_dir=target,
+                    filter_res=filter_res,
+                    utilities=[bracketed_util],
+                    verbose=True,
+                    upload_dest="host:/mods/[srv]",
+                )
+            rich_out = rich_buf.getvalue()
+            self.assertIn("Mod [/red]", rich_out)
+            self.assertIn("mod-[client].jar", rich_out)
+            self.assertIn("extra-[1.0].jar", rich_out)
+            self.assertIn("Util [bold", rich_out)
+            self.assertIn("util-[1.20.1].jar", rich_out)
+            self.assertIn("host:/mods/[srv]", rich_out)
 
 
 class MainUtilityDownloadFailureTests(unittest.TestCase):
