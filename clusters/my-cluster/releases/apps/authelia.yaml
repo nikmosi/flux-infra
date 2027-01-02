@@ -504,8 +504,8 @@ spec:
                 - code
               grant_types:
                 - authorization_code
-              require_pkce: true
-              pkce_challenge_method: S256
+              # Exception: project-zot/zot v2.1.24 OIDC client does not send PKCE code_challenge.
+              require_pkce: false
               token_endpoint_auth_method: client_secret_basic
 
             - client_id: homebox

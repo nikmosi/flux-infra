@@ -19,6 +19,12 @@ EXPECTED_GEMINI_SPARK_REDIRECT_URIS = [
 ]
 
 
+# Clients whose upstream OIDC implementation does not support PKCE S256.
+PKCE_EXEMPT_CLIENT_IDS = {
+    "PKNtTDqi5REDQYuUiIMScLAtQNnCeDTMglxhU04I",  # zot v2.1.24 does not send code_challenge
+}
+
+
 def _authelia_config() -> dict[str, Any]:
     release = load_doc(AUTHELIA_MANIFEST, "HelmRelease", "authelia")
     return release["spec"]["values"]["configMap"]
@@ -46,9 +52,21 @@ class AutheliaSecurityTests(unittest.TestCase):
     def test_oidc_clients_require_pkce_s256(self) -> None:
         cfg = _authelia_config()
         clients = cfg["identity_providers"]["oidc"]["clients"]
+        manifest_text = AUTHELIA_MANIFEST.read_text(encoding="utf-8")
         for client in clients:
             client_id = client["client_id"]
             with self.subTest(client_id=client_id):
+                if client_id in PKCE_EXEMPT_CLIENT_IDS:
+                    self.assertFalse(
+                        client.get("require_pkce", False),
+                        f"Exempt OIDC client {client_id!r} should have require_pkce: false",
+                    )
+                    self.assertIn(
+                        "Exception: project-zot/zot",
+                        manifest_text,
+                        "PKCE exception for zot must be documented in authelia.yaml",
+                    )
+                    continue
                 self.assertTrue(
                     client.get("require_pkce"),
                     f"OIDC client {client_id!r} must set require_pkce: true",
