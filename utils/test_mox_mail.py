@@ -240,6 +240,7 @@ class MoxMailCoreTests(unittest.TestCase):
             "10.10.0.3",
         )
         self.assertEqual(svc["spec"]["type"], "LoadBalancer")
+        self.assertEqual(svc["spec"].get("externalTrafficPolicy"), "Local")
         self.assertEqual(svc["spec"]["selector"], {"app.kubernetes.io/name": "mox"})
 
         ports = svc["spec"]["ports"]
