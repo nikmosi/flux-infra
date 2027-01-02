@@ -44,6 +44,8 @@ class InMemoryClusterAdapter:
         self.pod_polls: list[list[str]] = []
         self.get_pods_returncode: int = 0
         self.get_pods_stderr: str = ""
+        self.get_pvc_returncode: int = 0
+        self.get_pvc_stderr: str = ""
         self.logs_timeouts_remaining: int = 0
         self.logs_call_timeouts: list[int | float | None] = []
         self.jsonpath_call_timeouts: list[int | float | None] = []
@@ -57,6 +59,8 @@ class InMemoryClusterAdapter:
         size: str = "10Gi",
         sc: str = "local-path",
         access_modes: list[str] | None = None,
+        labels: dict[str, str] | None = None,
+        annotations: dict[str, str] | None = None,
     ) -> None:
         self._pv_seq += 1
         pv_name = f"pv-{name}-{self._pv_seq}"
@@ -65,8 +69,13 @@ class InMemoryClusterAdapter:
             "reclaimPolicy": "Delete",
             "claimRef": {"name": name, "namespace": self.namespace},
         }
+        metadata: dict[str, Any] = {"name": name, "namespace": self.namespace}
+        if labels is not None:
+            metadata["labels"] = dict(labels)
+        if annotations is not None:
+            metadata["annotations"] = dict(annotations)
         self.pvcs[name] = {
-            "metadata": {"name": name, "namespace": self.namespace},
+            "metadata": metadata,
             "spec": {
                 "resources": {"requests": {"storage": size}},
                 "accessModes": access_modes or ["ReadWriteOnce"],
@@ -105,11 +114,20 @@ class InMemoryClusterAdapter:
             stdout = "\n".join(f"pod/{p}" for p in pods)
             return subprocess.CompletedProcess(["kubectl", *args], 0, stdout, "")
 
-        if cmd == "get" and "-o" in args and "jsonpath={.status.readyReplicas}" in args:
-            wtype, name = args[1], args[2]
-            store = self.deployments if wtype == "deployment" else self.statefulsets
-            ready = store.get(name, {}).get("status", {}).get("readyReplicas", 0)
-            return subprocess.CompletedProcess(["kubectl", *args], 0, str(ready), "")
+        if cmd == "get" and args[1] == "pvc" and len(args) >= 3:
+            if self.get_pvc_returncode != 0:
+                return subprocess.CompletedProcess(
+                    ["kubectl", *args], self.get_pvc_returncode, "", self.get_pvc_stderr
+                )
+            pvc_name = args[2]
+            if pvc_name in self.pvcs:
+                return subprocess.CompletedProcess(["kubectl", *args], 0, pvc_name, "")
+            return subprocess.CompletedProcess(
+                ["kubectl", *args],
+                1,
+                "",
+                f'Error from server (NotFound): persistentvolumeclaims "{pvc_name}" not found',
+            )
 
         if cmd == "delete":
             kind, name = args[1], args[2]
@@ -1471,6 +1489,106 @@ class MigratePvcTests(unittest.TestCase):
                     patch.object(mp, "migrate_pvc", side_effect=exc),
                 ):
                     self.assertEqual(mp.main(), expected_rc)
+
+    def test_recreated_pvc_preserves_metadata_and_strips_controller_annotations(self) -> None:
+        cluster = InMemoryClusterAdapter("apps")
+        cluster.deployments["demo"] = {"status": {"readyReplicas": 1}}
+        cluster.add_pvc(
+            "demo-data",
+            size="10Gi",
+            sc="local-path",
+            labels={
+                "app.kubernetes.io/managed-by": "Helm",
+                "app": "demo",
+            },
+            annotations={
+                "meta.helm.sh/release-name": "demo",
+                "meta.helm.sh/release-namespace": "apps",
+                "kustomize.toolkit.fluxcd.io/prune": "disabled",
+                "kubectl.kubernetes.io/last-applied-configuration": (
+                    '{"kind":"PersistentVolumeClaim"}'
+                ),
+                "pv.kubernetes.io/bind-completed": "yes",
+                "pv.kubernetes.io/bound-by-controller": "yes",
+                "volume.beta.kubernetes.io/storage-provisioner": "rancher.io/local-path",
+                "volume.kubernetes.io/selected-node": "node-1",
+            },
+        )
+
+        mp.migrate_pvc(
+            cluster,
+            "demo-data",
+            "deployment",
+            "demo",
+            target_size="10Gi",
+            target_sc="longhorn-low",
+            sleep_fn=lambda _: None,
+        )
+
+        recreated_meta = cluster.applied_manifests["demo-data"]["metadata"]
+        self.assertEqual(
+            recreated_meta.get("labels"),
+            {
+                "app.kubernetes.io/managed-by": "Helm",
+                "app": "demo",
+            },
+        )
+        self.assertEqual(
+            recreated_meta.get("annotations"),
+            {
+                "meta.helm.sh/release-name": "demo",
+                "meta.helm.sh/release-namespace": "apps",
+                "kustomize.toolkit.fluxcd.io/prune": "disabled",
+            },
+        )
+        # Temporary PVC must not inherit Helm/Flux ownership metadata
+        temp_meta = cluster.applied_manifests["demo-data-longhorn"]["metadata"]
+        self.assertNotIn("labels", temp_meta)
+        self.assertNotIn("annotations", temp_meta)
+
+    def test_preexisting_temp_pvc_aborts_before_scaling_with_cleanup_hint(self) -> None:
+        cluster = InMemoryClusterAdapter("apps")
+        cluster.deployments["demo"] = {"status": {"readyReplicas": 1}}
+        cluster.add_pvc("demo-data", size="10Gi", sc="local-path")
+        cluster.add_pvc("demo-data-longhorn", size="10Gi", sc="longhorn-low")
+
+        with self.assertRaisesRegex(
+            RuntimeError,
+            r"demo-data-longhorn.*kubectl delete pvc demo-data-longhorn -n apps",
+        ):
+            mp.migrate_pvc(
+                cluster,
+                "demo-data",
+                "deployment",
+                "demo",
+                target_size="10Gi",
+                target_sc="longhorn-low",
+                sleep_fn=lambda _: None,
+            )
+
+        self.assertFalse(any(e.startswith("kubectl:scale") for e in cluster.events))
+        self.assertIn("demo-data", cluster.pvcs)
+        self.assertIn("demo-data-longhorn", cluster.pvcs)
+
+    def test_temp_pvc_check_raises_on_non_not_found_kubectl_error(self) -> None:
+        cluster = InMemoryClusterAdapter("apps")
+        cluster.deployments["demo"] = {"status": {"readyReplicas": 1}}
+        cluster.add_pvc("demo-data", size="10Gi", sc="local-path")
+        cluster.get_pvc_returncode = 1
+        cluster.get_pvc_stderr = "Error from server (Forbidden): cannot get resource"
+
+        with self.assertRaisesRegex(RuntimeError, "Forbidden"):
+            mp.migrate_pvc(
+                cluster,
+                "demo-data",
+                "deployment",
+                "demo",
+                target_size="10Gi",
+                target_sc="longhorn-low",
+                sleep_fn=lambda _: None,
+            )
+
+        self.assertFalse(any(e.startswith("kubectl:scale") for e in cluster.events))
 
 
 if __name__ == "__main__":
