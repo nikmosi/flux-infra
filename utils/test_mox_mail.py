@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Contract tests for the Mox mail server deployment (issues #73, #75)."""
+"""Contract tests for the Mox mail server deployment (issues #73, #74, #75, #76)."""
 
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 from typing import Any
 
 from manifest_test_helpers import APPS_DIR, CLUSTER_ROOT, load_doc, load_docs
@@ -205,12 +206,17 @@ class MoxMailCoreTests(unittest.TestCase):
                 f"internal port {internal_port} must not be exposed on mox-external",
             )
 
-    def test_mox_secrets_are_sops_encrypted_and_wired_without_plaintext_values(self) -> None:
-        self.assertTrue(MOX_SECRET.exists(), f"missing {MOX_SECRET}")
-        doc = load_doc(MOX_SECRET, "Secret", MOX_SECRET_NAME)
+    def _assert_sops_secret_encrypted(
+        self,
+        path: Path,
+        secret_name: str,
+        expected_keys: tuple[str, ...],
+    ) -> None:
+        self.assertTrue(path.exists(), f"missing {path}")
+        doc = load_doc(path, "Secret", secret_name)
         self.assertEqual(doc["metadata"]["namespace"], "apps")
         self.assertEqual(doc.get("type"), "Opaque")
-        self.assertIn("sops", doc, "mox.enc.yaml must contain SOPS metadata")
+        self.assertIn("sops", doc, f"{path.name} must contain SOPS metadata")
 
         entries: dict[str, object] = {}
         for field in ("data", "stringData"):
@@ -218,41 +224,29 @@ class MoxMailCoreTests(unittest.TestCase):
             if isinstance(block, dict):
                 entries.update(block)
 
-        for key in REQUIRED_SECRET_KEYS:
+        for key in expected_keys:
             self.assertIn(key, entries, f"missing encrypted key {key!r}")
             self.assertTrue(str(entries[key]).startswith("ENC["), f"{key} must be SOPS-encrypted")
+
+    def test_mox_secrets_are_sops_encrypted_and_not_exposed_in_init_config(self) -> None:
+        self._assert_sops_secret_encrypted(MOX_SECRET, MOX_SECRET_NAME, REQUIRED_SECRET_KEYS)
 
         dep = _mox_deployment()
         init_c = dep["spec"]["template"]["spec"]["initContainers"][0]
-        env_by_name = {e["name"]: e for e in init_c.get("env", [])}
-        for env_name, secret_key in (
-            ("MOX_ADMIN_PASSWORD", "admin-password"),
-            ("MOX_NIKMOSI_PASSWORD", "nikmosi-password"),
-            ("MOX_CLUSTER_SMTP_PASSWORD", "cluster-smtp-password"),
+        env_names = {e["name"] for e in init_c.get("env", [])}
+        for unused_env in (
+            "MOX_ADMIN_PASSWORD",
+            "MOX_NIKMOSI_PASSWORD",
+            "MOX_CLUSTER_SMTP_PASSWORD",
         ):
-            self.assertIn(env_name, env_by_name)
-            self.assertNotIn("value", env_by_name[env_name])
-            self.assertEqual(
-                env_by_name[env_name]["valueFrom"]["secretKeyRef"],
-                {"name": MOX_SECRET_NAME, "key": secret_key},
-            )
+            self.assertNotIn(unused_env, env_names)
 
     def test_smtp2go_secret_is_sops_encrypted_and_wired_into_init_config(self) -> None:
-        self.assertTrue(SMTP2GO_SECRET.exists(), f"missing {SMTP2GO_SECRET}")
-        doc = load_doc(SMTP2GO_SECRET, "Secret", SMTP2GO_SECRET_NAME)
-        self.assertEqual(doc["metadata"]["namespace"], "apps")
-        self.assertEqual(doc.get("type"), "Opaque")
-        self.assertIn("sops", doc, "mox-smtp2go.enc.yaml must contain SOPS metadata")
-
-        entries: dict[str, object] = {}
-        for field in ("data", "stringData"):
-            block = doc.get(field)
-            if isinstance(block, dict):
-                entries.update(block)
-
-        for key in REQUIRED_SMTP2GO_KEYS:
-            self.assertIn(key, entries, f"missing encrypted key {key!r}")
-            self.assertTrue(str(entries[key]).startswith("ENC["), f"{key} must be SOPS-encrypted")
+        self._assert_sops_secret_encrypted(
+            SMTP2GO_SECRET,
+            SMTP2GO_SECRET_NAME,
+            REQUIRED_SMTP2GO_KEYS,
+        )
 
         dep = _mox_deployment()
         init_c = dep["spec"]["template"]["spec"]["initContainers"][0]
@@ -271,6 +265,8 @@ class MoxMailCoreTests(unittest.TestCase):
         script = init_c["command"][-1]
         self.assertIn("__SMTP2GO_USERNAME__", script)
         self.assertIn("__SMTP2GO_PASSWORD__", script)
+        self.assertIn("must be non-empty", script)
+        self.assertIn("must not contain newlines", script)
         self.assertIn("chmod 0600 /mox/config/mox.conf", script)
         code_lines = [line for line in script.splitlines() if not line.lstrip().startswith("#")]
         self.assertFalse(any("sed " in line for line in code_lines))

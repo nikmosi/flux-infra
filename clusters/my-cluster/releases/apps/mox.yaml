@@ -185,6 +185,25 @@ spec:
               if [ ! -f /mox/data/domains.conf ]; then
                 cp /templates/domains.conf /mox/data/domains.conf
               fi
+              # Validate SMTP2GO credentials before substitution without echoing values.
+              nl='
+              '
+              if [ -z "$SMTP2GO_USERNAME" ] || [ -z "$SMTP2GO_PASSWORD" ]; then
+                echo "SMTP2GO_USERNAME and SMTP2GO_PASSWORD must be non-empty" >&2
+                exit 1
+              fi
+              case "$SMTP2GO_USERNAME" in
+                *"$nl"*)
+                  echo "SMTP2GO_USERNAME must not contain newlines" >&2
+                  exit 1
+                  ;;
+              esac
+              case "$SMTP2GO_PASSWORD" in
+                *"$nl"*)
+                  echo "SMTP2GO_PASSWORD must not contain newlines" >&2
+                  exit 1
+                  ;;
+              esac
               # Render mox.conf with SMTP2GO credentials without echoing secrets or
               # breaking on regex/sed metacharacters (/, &, |, \).
               {
@@ -204,29 +223,14 @@ spec:
               } < /templates/mox.conf > /mox/config/mox.conf
               chmod 0600 /mox/config/mox.conf
               ln -sf /mox/data/domains.conf /mox/config/domains.conf
-              # Password hashes are bootstrapped on first live start via mox CLI
-              # using MOX_ADMIN_PASSWORD, MOX_NIKMOSI_PASSWORD, and MOX_CLUSTER_SMTP_PASSWORD.
+              # Create an empty adminpasswd placeholder; admin and account passwords are
+              # bootstrapped on first live start via the mox CLI using mox-secrets.
               if [ ! -f /mox/data/adminpasswd ]; then
                 touch /mox/data/adminpasswd
                 chmod 0600 /mox/data/adminpasswd
               fi
               /bin/mox -config /mox/config/mox.conf config test
           env:
-            - name: MOX_ADMIN_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: mox-secrets
-                  key: admin-password
-            - name: MOX_NIKMOSI_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: mox-secrets
-                  key: nikmosi-password
-            - name: MOX_CLUSTER_SMTP_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: mox-secrets
-                  key: cluster-smtp-password
             - name: SMTP2GO_USERNAME
               valueFrom:
                 secretKeyRef:
