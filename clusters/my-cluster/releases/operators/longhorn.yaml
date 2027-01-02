@@ -29,7 +29,3 @@ spec:
       defaultReplicaCount: 3
       removeSnapshotsDuringFilesystemTrim: "true"
       autoCleanupSystemGeneratedSnapshot: "true"
-    defaultBackupStore:
-      backupTarget: s3://${TIMEWEB_S3_BUCKET}@ru-1/
-      backupTargetCredentialSecret: longhorn-backup-secret
-      pollInterval: 300

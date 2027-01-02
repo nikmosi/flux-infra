@@ -199,7 +199,9 @@ class ManifestHygieneTests(unittest.TestCase):
         self.assertNotIn("env", values)
         for target_name in ("github", "codeberg"):
             target_env = values["targets"][target_name]["env"]
-            self.assertIn({"name": "TZ", "value": "Asia/Novosibirsk"}, target_env)
+            self.assertIn({"name": "TZ", "value": "${TIMEZONE}"}, target_env)
+        self.assertNotIn("podSecurityContext", values)
+        self.assertNotIn("securityContext", values)
 
     def test_forgejo_injects_db_password_via_subchart_config_and_drops_dead_extra_env(
         self,
@@ -242,7 +244,7 @@ class ManifestHygieneTests(unittest.TestCase):
         self.assertNotIn("extraEnv", locust_values)
         self.assertEqual(
             locust_values.get("locust", {}).get("loadtest", {}).get("environment", {}).get("TZ"),
-            "Asia/Novosibirsk",
+            "${TIMEZONE}",
         )
 
     def test_authelia_single_chart_ingressroute_and_no_unused_ntfy(self) -> None:
@@ -331,6 +333,50 @@ class ManifestHygieneTests(unittest.TestCase):
                 domains,
                 f"dead Authelia access_control rule for {dead_domain} must be removed",
             )
+
+    def test_rabbitmq_topology_removes_unused_twitch_sub_bot_resources(self) -> None:
+        topo_path = CLUSTER_ROOT / "releases" / "apps" / "rabbitmq-topology.yaml"
+        docs = load_docs(topo_path)
+        names = {(doc.get("kind"), doc.get("metadata", {}).get("name")) for doc in docs}
+        for dead in (
+            ("Vhost", "lab-rabbitmq-vhost-twitch-sub-bot"),
+            ("User", "lab-rabbitmq-user-twitch-sub-bot"),
+            ("Permission", "lab-rabbitmq-perm-twitch-sub-bot"),
+        ):
+            self.assertNotIn(dead, names, f"unused RabbitMQ resource remains: {dead}")
+        for active in (
+            ("Vhost", "lab-rabbitmq-vhost-plane"),
+            ("User", "lab-rabbitmq-user-plane"),
+            ("Permission", "lab-rabbitmq-perm-plane"),
+        ):
+            self.assertIn(active, names, f"active RabbitMQ resource missing: {active}")
+
+    def test_substituted_stages_use_timezone_variable(self) -> None:
+        offenders: list[str] = []
+        for subdir in ("apps", "operators"):
+            for path in sorted((CLUSTER_ROOT / "releases" / subdir).rglob("*.yaml")):
+                if path.name.endswith(".enc.yaml"):
+                    continue
+                if "Asia/Novosibirsk" in path.read_text(encoding="utf-8"):
+                    offenders.append(str(path.relative_to(CLUSTER_ROOT)))
+        self.assertEqual(
+            offenders,
+            [],
+            f"hardcoded Asia/Novosibirsk remains in substituted stages: {offenders}",
+        )
+
+    def test_helmrelease_default_patches_stay_in_sync(self) -> None:
+        apps_patch = (
+            CLUSTER_ROOT / "releases" / "apps" / "patches" / "helmrelease-defaults.yaml"
+        ).read_text(encoding="utf-8")
+        ops_patch = (
+            CLUSTER_ROOT / "releases" / "operators" / "patches" / "helmrelease-defaults.yaml"
+        ).read_text(encoding="utf-8")
+        self.assertEqual(
+            apps_patch,
+            ops_patch,
+            "helmrelease-defaults.yaml patches must stay byte-for-byte identical",
+        )
 
 
 if __name__ == "__main__":

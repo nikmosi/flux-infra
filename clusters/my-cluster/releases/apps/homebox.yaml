@@ -31,7 +31,7 @@ spec:
       targetPath: env.HBOX_OIDC_CLIENT_SECRET
   values:
     env:
-      TZ: "Asia/Novosibirsk"
+      TZ: "${TIMEZONE}"
       HBOX_MODE: "production"
       HBOX_DATABASE_DRIVER: "postgres"
       HBOX_DATABASE_SSL_MODE: "disable"

@@ -52,7 +52,7 @@ spec:
     controller:
       extraEnv:
         - name: TZ
-          value: Asia/Novosibirsk
+          value: ${TIMEZONE}
       resources:
         requests:
           cpu: 15m
@@ -65,7 +65,7 @@ spec:
       replicaCount: 2
       extraEnv:
         - name: TZ
-          value: Asia/Novosibirsk
+          value: ${TIMEZONE}
       resources:
         requests:
           cpu: 15m

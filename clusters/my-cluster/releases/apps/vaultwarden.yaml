@@ -100,7 +100,7 @@ spec:
     signupsVerify: "true"
     invitationsAllowed: false
     showPassHint: "false"
-    timeZone: "Asia/Novosibirsk"
+    timeZone: "${TIMEZONE}"
     ipHeader: "X-Real-IP"
     iconService: "internal"
 
