@@ -12,10 +12,16 @@ MOX_MANIFEST = APPS_DIR / "mox.yaml"
 APPS_KUSTOMIZATION = APPS_DIR / "kustomization.yaml"
 MOX_SECRET = CLUSTER_ROOT / "secrets" / "mox.enc.yaml"
 MOX_SECRET_NAME = "mox-secrets"
+SMTP2GO_SECRET = CLUSTER_ROOT / "secrets" / "mox-smtp2go.enc.yaml"
+SMTP2GO_SECRET_NAME = "mox-smtp2go-secrets"
 REQUIRED_SECRET_KEYS = (
     "admin-password",
     "nikmosi-password",
     "cluster-smtp-password",
+)
+REQUIRED_SMTP2GO_KEYS = (
+    "username",
+    "password",
 )
 
 
@@ -230,6 +236,67 @@ class MoxMailCoreTests(unittest.TestCase):
                 env_by_name[env_name]["valueFrom"]["secretKeyRef"],
                 {"name": MOX_SECRET_NAME, "key": secret_key},
             )
+
+    def test_smtp2go_secret_is_sops_encrypted_and_wired_into_init_config(self) -> None:
+        self.assertTrue(SMTP2GO_SECRET.exists(), f"missing {SMTP2GO_SECRET}")
+        doc = load_doc(SMTP2GO_SECRET, "Secret", SMTP2GO_SECRET_NAME)
+        self.assertEqual(doc["metadata"]["namespace"], "apps")
+        self.assertEqual(doc.get("type"), "Opaque")
+        self.assertIn("sops", doc, "mox-smtp2go.enc.yaml must contain SOPS metadata")
+
+        entries: dict[str, object] = {}
+        for field in ("data", "stringData"):
+            block = doc.get(field)
+            if isinstance(block, dict):
+                entries.update(block)
+
+        for key in REQUIRED_SMTP2GO_KEYS:
+            self.assertIn(key, entries, f"missing encrypted key {key!r}")
+            self.assertTrue(str(entries[key]).startswith("ENC["), f"{key} must be SOPS-encrypted")
+
+        dep = _mox_deployment()
+        init_c = dep["spec"]["template"]["spec"]["initContainers"][0]
+        env_by_name = {e["name"]: e for e in init_c.get("env", [])}
+        for env_name, secret_key in (
+            ("SMTP2GO_USERNAME", "username"),
+            ("SMTP2GO_PASSWORD", "password"),
+        ):
+            self.assertIn(env_name, env_by_name)
+            self.assertNotIn("value", env_by_name[env_name])
+            self.assertEqual(
+                env_by_name[env_name]["valueFrom"]["secretKeyRef"],
+                {"name": SMTP2GO_SECRET_NAME, "key": secret_key},
+            )
+
+        script = init_c["command"][-1]
+        self.assertIn("__SMTP2GO_USERNAME__", script)
+        self.assertIn("__SMTP2GO_PASSWORD__", script)
+        self.assertIn("chmod 0600 /mox/config/mox.conf", script)
+        code_lines = [line for line in script.splitlines() if not line.lstrip().startswith("#")]
+        self.assertFalse(any("sed " in line for line in code_lines))
+
+    def test_mox_config_templates_configure_smtp2go_transport_and_routes(self) -> None:
+        cm = load_doc(MOX_MANIFEST, "ConfigMap", "mox-config-templates")
+        mox_conf: str = cm["data"]["mox.conf"]
+        domains_conf: str = cm["data"]["domains.conf"]
+
+        # Outbound SMTP2GO transport with explicit PLAIN/LOGIN auth mechanisms.
+        self.assertIn("Transports:", mox_conf)
+        self.assertIn("\tsmtp2go:", mox_conf)
+        self.assertIn("\t\tSubmission:", mox_conf)
+        self.assertIn("\t\t\tHost: mail.smtp2go.com", mox_conf)
+        self.assertIn("\t\t\tPort: 587", mox_conf)
+        self.assertIn("\t\t\tAuth:", mox_conf)
+        self.assertIn("\t\t\t\tUsername: __SMTP2GO_USERNAME__", mox_conf)
+        self.assertIn("\t\t\t\tPassword: __SMTP2GO_PASSWORD__", mox_conf)
+        self.assertIn("\t\t\t\tMechanisms:", mox_conf)
+        self.assertIn("\t\t\t\t\t- PLAIN", mox_conf)
+        self.assertIn("\t\t\t\t\t- LOGIN", mox_conf)
+
+        # Global outbound route pointing to smtp2go while keeping local xinfra.ru domain.
+        self.assertIn("Routes:", domains_conf)
+        self.assertIn("\t\tTransport: smtp2go", domains_conf)
+        self.assertIn("xinfra.ru:", domains_conf)
 
 
 if __name__ == "__main__":
