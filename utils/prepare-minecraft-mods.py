@@ -10,6 +10,8 @@ and stages/uploads server-compatible mods to the target host/directory.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import io
 import os
 import re
 import shutil
@@ -79,6 +81,7 @@ class UtilityMod:
     default_filename: str
     filename_pattern: str
     urls: list[str]
+    sha256: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -401,18 +404,41 @@ def download_utility(
                 if not data.startswith((b"PK\x03\x04", b"PK\x05\x06")):
                     raise ValueError(f"Downloaded file from {url} is not a valid JAR/ZIP archive")
 
+                try:
+                    with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
+                        bad_member = zf.testzip()
+                except zipfile.BadZipFile as exc:
+                    raise ValueError(
+                        f"Downloaded file from {url} failed ZIP integrity check: {exc}"
+                    ) from exc
+                if bad_member is not None:
+                    raise ValueError(
+                        f"Downloaded file from {url} failed ZIP integrity check on {bad_member}"
+                    )
+
+                expected_sha256 = utility.sha256.get(url)
+                if expected_sha256 is not None:
+                    actual_sha256 = hashlib.sha256(data).hexdigest()
+                    if actual_sha256.lower() != expected_sha256.lower():
+                        raise ValueError(
+                            f"SHA-256 mismatch for {url}: "
+                            f"expected {expected_sha256.lower()}, got {actual_sha256}"
+                        )
+
                 # Infer final filename if redirected and matches a safe jar name
                 final_url = resp.geturl()
                 raw_final_path = urllib.parse.unquote(urllib.parse.urlparse(final_url).path)
                 final_name = PurePosixPath(raw_final_path).name
                 is_safe_jar = (
                     bool(final_name)
+                    and not final_name.startswith(".")
                     and ".." not in raw_final_path.split("/")
                     and "\\" not in raw_final_path
                     and "\x00" not in raw_final_path
                     and final_name not in {".", ".."}
                     and final_name.endswith(".jar")
                     and "download" not in final_name.lower()
+                    and target_pattern.match(final_name) is not None
                 )
                 dest_file = (target_dir / final_name) if is_safe_jar else target_path
 
@@ -563,7 +589,7 @@ def patch_mod_incompatibilities(target_dir: Path) -> None:
                     if item.filename in bad_files:
                         modified = True
                         continue
-                    zout.writestr(item, zin.read(item.filename))
+                    zout.writestr(item, zin.read(item))
             if modified:
                 os.chmod(temp_path, 0o644)
                 os.replace(temp_path, create_jar)
@@ -651,11 +677,11 @@ def upload_via_rsync_or_scp(source_dir: Path, remote_dest: str, dry_run: bool = 
     """Upload staged mods to remote destination using rsync (with scp fallback)."""
     # remote_dest can be e.g. "192.168.3.5:/var/lib/minecraft-mods" or "acemagic:/data/mods"
     src = str(source_dir).rstrip("/") + "/"
-    dest = remote_dest.rstrip("/") + "/"
+    dest = remote_dest if remote_dest.endswith(":") else remote_dest.rstrip("/") + "/"
 
     has_rsync = bool(shutil.which("rsync"))
     if has_rsync:
-        cmd = ["rsync", "-avz", "--progress", "--exclude=.*", src, dest]
+        cmd = ["rsync", "-avz", "--progress", "--exclude=.*", "--", src, dest]
     else:
         items = (
             sorted(str(p) for p in source_dir.iterdir() if not p.name.startswith("."))
