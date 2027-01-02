@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Contract tests for the core Mox mail server deployment (issue #73)."""
+"""Contract tests for the Mox mail server deployment (issues #73, #75)."""
 
 from __future__ import annotations
 
@@ -297,6 +297,43 @@ class MoxMailCoreTests(unittest.TestCase):
         self.assertIn("Routes:", domains_conf)
         self.assertIn("\t\tTransport: smtp2go", domains_conf)
         self.assertIn("xinfra.ru:", domains_conf)
+
+
+class MoxMailIngressRoutesTests(unittest.TestCase):
+    def test_mox_webmail_and_admin_use_separate_ingress_routes(self) -> None:
+        routes = [d for d in load_docs(MOX_MANIFEST) if d.get("kind") == "IngressRoute"]
+        routes_by_name = {r["metadata"]["name"]: r for r in routes}
+        self.assertEqual(set(routes_by_name), {"mox-webmail", "mox-admin"})
+
+        webmail = routes_by_name["mox-webmail"]
+        admin = routes_by_name["mox-admin"]
+
+        # Shared API version, namespace, label, entrypoint, and wildcard TLS cert.
+        for name, route, expected_host, expected_port in (
+            ("mox-webmail", webmail, "mail.xinfra.ru", 8080),
+            ("mox-admin", admin, "mail-admin.xinfra.ru", 8081),
+        ):
+            self.assertEqual(route["apiVersion"], "traefik.io/v1alpha1", name)
+            self.assertEqual(route["metadata"]["namespace"], "apps", name)
+            self.assertEqual(route["spec"]["entryPoints"], ["websecure"], name)
+            self.assertEqual(route["spec"]["tls"]["secretName"], "wildcard-xinfra-ru-tls", name)
+
+            rules = route["spec"]["routes"]
+            self.assertEqual(len(rules), 1, name)
+            self.assertEqual(rules[0]["kind"], "Rule", name)
+            self.assertEqual(rules[0]["match"], f"Host(`{expected_host}`)", name)
+            self.assertEqual(
+                rules[0]["services"],
+                [{"name": "mox", "port": expected_port}],
+                name,
+            )
+
+        # Strict mTLS must be applied exclusively to mail-admin.xinfra.ru.
+        self.assertNotIn("options", webmail["spec"]["tls"])
+        self.assertEqual(
+            admin["spec"]["tls"]["options"],
+            {"name": "mtls-strict", "namespace": "networking"},
+        )
 
 
 if __name__ == "__main__":

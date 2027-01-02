@@ -409,3 +409,44 @@ spec:
       port: 993
       targetPort: 1993
       protocol: TCP
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: mox-webmail
+  namespace: apps
+  labels:
+    app.kubernetes.io/name: mox
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - match: Host(`mail.xinfra.ru`)
+      kind: Rule
+      services:
+        - name: mox
+          port: 8080
+  tls:
+    secretName: wildcard-xinfra-ru-tls
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: mox-admin
+  namespace: apps
+  labels:
+    app.kubernetes.io/name: mox
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - match: Host(`mail-admin.xinfra.ru`)
+      kind: Rule
+      services:
+        - name: mox
+          port: 8081
+  tls:
+    options:
+      name: mtls-strict
+      namespace: networking
+    secretName: wildcard-xinfra-ru-tls
