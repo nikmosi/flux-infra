@@ -261,6 +261,14 @@ class _FakeHTTPResponse:
         return None
 
 
+def _make_zip_bytes(members: dict[str, bytes] | None = None) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, content in (members or {"META-INF/mods.toml": b"mod"}).items():
+            zf.writestr(name, content)
+    return buf.getvalue()
+
+
 class DownloadUtilityTests(unittest.TestCase):
     def test_unquotes_percent_encoded_filename_and_writes_jar(self) -> None:
         encoded_url = (
@@ -274,7 +282,7 @@ class DownloadUtilityTests(unittest.TestCase):
             filename_pattern=r"^servercore-forge-.*\.jar$",
             urls=[encoded_url],
         )
-        payload = b"PK\x03\x04fakejar"
+        payload = _make_zip_bytes()
 
         with (
             tempfile.TemporaryDirectory() as tmp,
@@ -296,7 +304,8 @@ class DownloadUtilityTests(unittest.TestCase):
 
     def test_rejects_non_zip_payload_and_falls_back(self) -> None:
         bad_url = "https://example.com/bad.jar"
-        good_url = "https://example.com/good.jar"
+        good_url = "https://example.com/test-good.jar"
+        good_payload = _make_zip_bytes({"META-INF/mods.toml": b"good"})
         util = MOD.UtilityMod(
             name="Test Mod",
             purpose="Testing",
@@ -306,7 +315,7 @@ class DownloadUtilityTests(unittest.TestCase):
         )
         responses = [
             _FakeHTTPResponse(bad_url, b"<html>not a jar</html>"),
-            _FakeHTTPResponse(good_url, b"PK\x03\x04goodjar"),
+            _FakeHTTPResponse(good_url, good_payload),
         ]
 
         with (
@@ -317,9 +326,92 @@ class DownloadUtilityTests(unittest.TestCase):
             ok, _msg, path = MOD.download_utility(util, target)
 
             self.assertTrue(ok)
-            self.assertEqual(path, target / "good.jar")
-            self.assertEqual([p.name for p in target.iterdir()], ["good.jar"])
-            self.assertEqual((target / "good.jar").read_bytes(), b"PK\x03\x04goodjar")
+            self.assertEqual(path, target / "test-good.jar")
+            self.assertEqual([p.name for p in target.iterdir()], ["test-good.jar"])
+            self.assertEqual((target / "test-good.jar").read_bytes(), good_payload)
+
+    def test_rejects_corrupt_zip_via_testzip_before_caching(self) -> None:
+        url = "https://example.com/corrupt-1.0.jar"
+        payload = bytearray(_make_zip_bytes({"META-INF/mods.toml": b"hello world payload"}))
+        payload_pos = payload.index(b"hello world payload")
+        payload[payload_pos] ^= 0xFF
+        util = MOD.UtilityMod(
+            name="Corrupt Mod",
+            purpose="Testing",
+            default_filename="corrupt-1.0.jar",
+            filename_pattern=r"^corrupt-.*\.jar$",
+            urls=[url],
+        )
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(
+                MOD.urllib.request,
+                "urlopen",
+                return_value=_FakeHTTPResponse(url, bytes(payload)),
+            ),
+        ):
+            target = Path(tmp)
+            ok, msg, path = MOD.download_utility(util, target)
+
+            self.assertFalse(ok)
+            self.assertIsNone(path)
+            self.assertIn("integrity", msg.lower())
+            self.assertEqual(list(target.iterdir()), [])
+
+    def test_verifies_pinned_sha256_before_caching(self) -> None:
+        import hashlib
+
+        url = "https://example.com/pinned-1.0.jar"
+        payload = _make_zip_bytes({"META-INF/mods.toml": b"pinned"})
+        good_digest = hashlib.sha256(payload).hexdigest()
+
+        bad_util = MOD.UtilityMod(
+            name="Pinned Mod",
+            purpose="Testing",
+            default_filename="pinned-1.0.jar",
+            filename_pattern=r"^pinned-.*\.jar$",
+            urls=[url],
+            sha256={url: "0" * 64},
+        )
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(
+                MOD.urllib.request,
+                "urlopen",
+                return_value=_FakeHTTPResponse(url, payload),
+            ),
+        ):
+            target = Path(tmp)
+            ok, msg, path = MOD.download_utility(bad_util, target)
+
+            self.assertFalse(ok)
+            self.assertIsNone(path)
+            self.assertIn("sha-256", msg.lower())
+            self.assertEqual(list(target.iterdir()), [])
+
+        good_util = MOD.UtilityMod(
+            name="Pinned Mod",
+            purpose="Testing",
+            default_filename="pinned-1.0.jar",
+            filename_pattern=r"^pinned-.*\.jar$",
+            urls=[url],
+            sha256={url: good_digest.upper()},
+        )
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(
+                MOD.urllib.request,
+                "urlopen",
+                return_value=_FakeHTTPResponse(url, payload),
+            ),
+        ):
+            target = Path(tmp)
+            ok, _msg, path = MOD.download_utility(good_util, target)
+
+            self.assertTrue(ok)
+            self.assertEqual(path, target / "pinned-1.0.jar")
+            self.assertEqual(path.read_bytes(), payload)
 
     def test_fails_when_all_urls_return_invalid_magic_bytes(self) -> None:
         bad_url = "https://example.com/bad.jar"
@@ -357,12 +449,13 @@ class DownloadUtilityTests(unittest.TestCase):
             urls=[url],
         )
 
+        new_payload = _make_zip_bytes({"META-INF/mods.toml": b"new"})
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.object(
                 MOD.urllib.request,
                 "urlopen",
-                return_value=_FakeHTTPResponse(url, b"PK\x03\x04new"),
+                return_value=_FakeHTTPResponse(url, new_payload),
             ),
             patch.object(MOD.os, "replace", side_effect=OSError("disk full")),
         ):
@@ -393,7 +486,7 @@ class DownloadUtilityTests(unittest.TestCase):
             patch.object(
                 MOD.urllib.request,
                 "urlopen",
-                return_value=_FakeHTTPResponse(redirected, b"PK\x03\x04safe"),
+                return_value=_FakeHTTPResponse(redirected, _make_zip_bytes()),
             ),
         ):
             target = Path(tmp) / "mods"
@@ -402,6 +495,36 @@ class DownloadUtilityTests(unittest.TestCase):
             self.assertTrue(ok)
             self.assertEqual(path, target / "safe-1.0.jar")
             self.assertEqual([p.name for p in target.iterdir()], ["safe-1.0.jar"])
+
+    def test_rejects_mismatched_and_dot_prefixed_redirect_filenames(self) -> None:
+        cases = (
+            ("pattern_mismatch", "https://example.com/other-mod-1.0.jar"),
+            ("dot_prefixed", "https://example.com/.safe-hidden.jar"),
+        )
+        url = "https://example.com/download"
+        util = MOD.UtilityMod(
+            name="Safe Mod",
+            purpose="Testing",
+            default_filename="safe-1.0.jar",
+            filename_pattern=r"^safe-.*\.jar$",
+            urls=[url],
+        )
+        for case_name, redirected in cases:
+            with (
+                self.subTest(case=case_name),
+                tempfile.TemporaryDirectory() as tmp,
+                patch.object(
+                    MOD.urllib.request,
+                    "urlopen",
+                    return_value=_FakeHTTPResponse(redirected, _make_zip_bytes()),
+                ),
+            ):
+                target = Path(tmp) / "mods"
+                ok, _msg, path = MOD.download_utility(util, target)
+
+                self.assertTrue(ok)
+                self.assertEqual(path, target / "safe-1.0.jar")
+                self.assertEqual([p.name for p in target.iterdir()], ["safe-1.0.jar"])
 
     def test_accepts_empty_zip_magic_bytes(self) -> None:
         url = "https://example.com/empty-1.0.jar"
@@ -458,7 +581,25 @@ class UploadViaRsyncOrScpTests(unittest.TestCase):
 
             self.assertTrue(ok)
             run_mock.assert_called_once_with(
-                ["rsync", "-avz", "--progress", "--exclude=.*", f"{src}/", "host:/data/mods/"]
+                ["rsync", "-avz", "--progress", "--exclude=.*", "--", f"{src}/", "host:/data/mods/"]
+            )
+
+    def test_rsync_preserves_trailing_colon_destination(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(MOD.shutil, "which", return_value="/usr/bin/rsync"),
+            patch.object(
+                MOD.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["rsync"], 0),
+            ) as run_mock,
+        ):
+            src = Path(tmp)
+            ok = MOD.upload_via_rsync_or_scp(src, "host:")
+
+            self.assertTrue(ok)
+            run_mock.assert_called_once_with(
+                ["rsync", "-avz", "--progress", "--exclude=.*", "--", f"{src}/", "host:"]
             )
 
     def test_scp_fallback_expands_files_without_literal_glob(self) -> None:
@@ -877,6 +1018,30 @@ class PatchModIncompatibilitiesTests(unittest.TestCase):
             self.assertEqual(len(seen_temp_paths), 1)
             self.assertFalse(seen_temp_paths[0].name.endswith(".jar"))
             self.assertEqual([p.name for p in target.iterdir()], ["create-core-1.0.jar"])
+
+    def test_repack_reads_entries_via_zipinfo_objects(self) -> None:
+        bad_recipe = "data/create/recipes/blasting/silver_ingot_compat_galosphere.json"
+        seen_read_args: list[object] = []
+        orig_read = zipfile.ZipFile.read
+
+        def tracking_read(
+            self_zf: zipfile.ZipFile,
+            name: str | zipfile.ZipInfo,
+            pwd: bytes | None = None,
+        ) -> bytes:
+            seen_read_args.append(name)
+            return orig_read(self_zf, name, pwd)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            jar = target / "create-core-1.0.jar"
+            self._write_jar(jar, {"META-INF/mods.toml": b"core", bad_recipe: b"{}"})
+
+            with patch.object(zipfile.ZipFile, "read", tracking_read):
+                MOD.patch_mod_incompatibilities(target)
+
+            self.assertTrue(seen_read_args)
+            self.assertTrue(all(isinstance(arg, zipfile.ZipInfo) for arg in seen_read_args))
 
 
 class PatchConnectivityConfigTests(unittest.TestCase):
