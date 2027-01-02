@@ -45,6 +45,22 @@ def _run_gate(
     return subprocess.run(cmd, capture_output=True, text=True, check=False, env=_clean_git_env())
 
 
+def _scan(
+    repo: Path,
+    *,
+    config: check_history_gate.GateConfig | None = None,
+) -> list[check_history_gate.Finding]:
+    return check_history_gate.scan_repository(
+        repo,
+        config if config is not None else check_history_gate.GateConfig(),
+        skip_trufflehog=True,
+    )
+
+
+def _format_findings(findings: list[check_history_gate.Finding]) -> str:
+    return "\n".join(f"[{f.category}] {f.location}: {f.detail}" for f in findings)
+
+
 class HistoryGateTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -86,9 +102,9 @@ class HistoryGateTests(unittest.TestCase):
         _git(self.repo, "add", ".")
         _git(self.repo, "commit", "-m", "feat: commit malformed secret yaml")
 
-        res = _run_gate(self.repo)
-        combined = res.stdout + res.stderr
-        self.assertNotEqual(res.returncode, 0, combined)
+        findings = _scan(self.repo)
+        combined = _format_findings(findings)
+        self.assertTrue(findings, combined)
         self.assertIn("broken-secret.yaml", combined)
 
     def test_ignores_malformed_yaml_without_kind_secret(self) -> None:
@@ -103,8 +119,24 @@ class HistoryGateTests(unittest.TestCase):
         _git(self.repo, "add", ".")
         _git(self.repo, "commit", "-m", "feat: commit malformed non-secret yaml")
 
-        res = _run_gate(self.repo)
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(_scan(self.repo), [])
+
+    def test_ignores_top_level_templates_yaml_paths(self) -> None:
+        tpl_secret = self.repo / "templates" / "secret.yaml"
+        tpl_secret.parent.mkdir(parents=True)
+        tpl_secret.write_text(
+            "apiVersion: v1\n"
+            "kind: Secret\n"
+            "metadata:\n"
+            "  name: {{ include \"chart.fullname\" . }}\n"
+            "stringData:\n"
+            "  token: {{ .Values.token }}\n",
+            encoding="utf-8",
+        )
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "feat: add top-level helm template secret")
+
+        self.assertEqual(_scan(self.repo), [])
 
     def test_rejects_sops_secret_with_unencrypted_data_or_string_data(self) -> None:
         (self.repo / "partial-stringdata.enc.yaml").write_text(
@@ -133,9 +165,9 @@ class HistoryGateTests(unittest.TestCase):
         _git(self.repo, "add", ".")
         _git(self.repo, "commit", "-m", "feat: add partially unencrypted sops secrets")
 
-        res = _run_gate(self.repo)
-        combined = res.stdout + res.stderr
-        self.assertNotEqual(res.returncode, 0, combined)
+        findings = _scan(self.repo)
+        combined = _format_findings(findings)
+        self.assertTrue(findings, combined)
         self.assertIn("partial-stringdata.enc.yaml", combined)
         self.assertIn("partial-data.enc.yaml", combined)
 
@@ -157,8 +189,7 @@ class HistoryGateTests(unittest.TestCase):
         _git(self.repo, "add", ".")
         _git(self.repo, "commit", "-m", "feat: add sops secret with empty and null values")
 
-        res = _run_gate(self.repo)
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(_scan(self.repo), [])
 
     def test_rejects_sops_secret_with_non_mapping_data_section(self) -> None:
         (self.repo / "non-mapping-data.enc.yaml").write_text(
@@ -175,9 +206,9 @@ class HistoryGateTests(unittest.TestCase):
         _git(self.repo, "add", ".")
         _git(self.repo, "commit", "-m", "feat: add sops secret with list data")
 
-        res = _run_gate(self.repo)
-        combined = res.stdout + res.stderr
-        self.assertNotEqual(res.returncode, 0, combined)
+        findings = _scan(self.repo)
+        combined = _format_findings(findings)
+        self.assertTrue(findings, combined)
         self.assertIn("non-mapping-data.enc.yaml", combined)
 
     def test_rejects_historical_unencrypted_last_applied_configuration(self) -> None:
@@ -212,9 +243,10 @@ class HistoryGateTests(unittest.TestCase):
         _git(self.repo, "add", ".")
         _git(self.repo, "commit", "-m", "fix: remove annotation in head")
 
-        res = _run_gate(self.repo)
-        self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("last-applied-configuration", res.stdout + res.stderr)
+        findings = _scan(self.repo)
+        combined = _format_findings(findings)
+        self.assertTrue(findings, combined)
+        self.assertIn("last-applied-configuration", combined)
 
     def test_accepts_multiline_sops_encrypted_last_applied_configuration(self) -> None:
         (self.repo / "multiline-encrypted.enc.yaml").write_text(
@@ -234,8 +266,7 @@ class HistoryGateTests(unittest.TestCase):
         _git(self.repo, "add", ".")
         _git(self.repo, "commit", "-m", "feat: add multiline encrypted last-applied-configuration")
 
-        res = _run_gate(self.repo)
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(_scan(self.repo), [])
 
     def test_rejects_partially_encrypted_last_applied_configuration(self) -> None:
         (self.repo / "partial-embedded.enc.yaml").write_text(
@@ -270,9 +301,9 @@ class HistoryGateTests(unittest.TestCase):
         _git(self.repo, "add", ".")
         _git(self.repo, "commit", "-m", "feat: add partially encrypted last-applied-configuration")
 
-        res = _run_gate(self.repo)
-        combined = res.stdout + res.stderr
-        self.assertNotEqual(res.returncode, 0, combined)
+        findings = _scan(self.repo)
+        combined = _format_findings(findings)
+        self.assertTrue(findings, combined)
         self.assertIn("partial-embedded.enc.yaml", combined)
         self.assertIn("partial-concat.enc.yaml", combined)
 
@@ -294,9 +325,10 @@ class HistoryGateTests(unittest.TestCase):
         _git(self.repo, "add", "-A")
         _git(self.repo, "commit", "-m", "fix: delete secret")
 
-        res = _run_gate(self.repo)
-        self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("plaintext-secret", res.stdout + res.stderr)
+        findings = _scan(self.repo)
+        combined = _format_findings(findings)
+        self.assertTrue(findings, combined)
+        self.assertIn("plaintext-secret", combined)
 
     def test_rejects_forbidden_author_email_in_history(self) -> None:
         _git(self.repo, "config", "user.email", "personal.user@example.org")
@@ -304,27 +336,28 @@ class HistoryGateTests(unittest.TestCase):
         _git(self.repo, "add", ".")
         _git(self.repo, "commit", "-m", "docs: initial")
 
-        res = _run_gate(
-            self.repo,
-            config={"forbidden_emails": ["personal.user@example.org"]},
+        config = check_history_gate.GateConfig(
+            forbidden_emails=frozenset({"personal.user@example.org"})
         )
-        self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("forbidden-email", res.stdout + res.stderr)
+        findings = _scan(self.repo, config=config)
+        combined = _format_findings(findings)
+        self.assertTrue(findings, combined)
+        self.assertIn("forbidden-email", combined)
 
     def test_rejects_forbidden_literals_and_regexes_in_blobs_and_commit_messages(self) -> None:
+        import re
+
         (self.repo / "config.yaml").write_text("endpoint: 198.51.100.42\n", encoding="utf-8")
         _git(self.repo, "add", ".")
         _git(self.repo, "commit", "-m", "feat: wire secret-vpn-workload")
 
-        res = _run_gate(
-            self.repo,
-            config={
-                "forbidden_literals": ["198.51.100.42"],
-                "forbidden_regexes": [r"\bsecret-vpn-workload\b"],
-            },
+        config = check_history_gate.GateConfig(
+            forbidden_literals=("198.51.100.42",),
+            forbidden_regexes=(re.compile(r"\bsecret-vpn-workload\b", re.IGNORECASE),),
         )
-        self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
-        combined = res.stdout + res.stderr
+        findings = _scan(self.repo, config=config)
+        combined = _format_findings(findings)
+        self.assertTrue(findings, combined)
         self.assertIn("forbidden-content", combined)
         self.assertIn("forbidden-commit-message", combined)
         self.assertNotIn("198.51.100.42", combined)
@@ -341,12 +374,11 @@ class HistoryGateTests(unittest.TestCase):
         _git(self.repo, "add", "-A")
         _git(self.repo, "commit", "-m", "chore: remove draft")
 
-        res = _run_gate(
-            self.repo,
-            config={"forbidden_path_globs": ["docs/superpowers/*"]},
-        )
-        self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("forbidden-path", res.stdout + res.stderr)
+        config = check_history_gate.GateConfig(forbidden_path_globs=("docs/superpowers/*",))
+        findings = _scan(self.repo, config=config)
+        combined = _format_findings(findings)
+        self.assertTrue(findings, combined)
+        self.assertIn("forbidden-path", combined)
 
     def test_rejects_non_ascii_forbidden_path(self) -> None:
         non_ascii = self.repo / "docs" / "секрет" / "план.md"
@@ -355,12 +387,10 @@ class HistoryGateTests(unittest.TestCase):
         _git(self.repo, "add", ".")
         _git(self.repo, "commit", "-m", "docs: add non-ascii path")
 
-        res = _run_gate(
-            self.repo,
-            config={"forbidden_path_globs": ["docs/секрет/*"]},
-        )
-        combined = res.stdout + res.stderr
-        self.assertNotEqual(res.returncode, 0, combined)
+        config = check_history_gate.GateConfig(forbidden_path_globs=("docs/секрет/*",))
+        findings = _scan(self.repo, config=config)
+        combined = _format_findings(findings)
+        self.assertTrue(findings, combined)
         self.assertIn("forbidden-path", combined)
         self.assertIn("docs/секрет/план.md", combined)
 
@@ -386,12 +416,10 @@ class HistoryGateTests(unittest.TestCase):
         _git(self.repo, "add", ".")
         _git(self.repo, "commit", "-m", "merge: introduce forbidden path in merge commit")
 
-        res = _run_gate(
-            self.repo,
-            config={"forbidden_path_globs": ["docs/superpowers/*"]},
-        )
-        combined = res.stdout + res.stderr
-        self.assertNotEqual(res.returncode, 0, combined)
+        config = check_history_gate.GateConfig(forbidden_path_globs=("docs/superpowers/*",))
+        findings = _scan(self.repo, config=config)
+        combined = _format_findings(findings)
+        self.assertTrue(findings, combined)
         self.assertIn("forbidden-path", combined)
         self.assertIn("docs/superpowers/evil-merge.md", combined)
 
@@ -498,21 +526,18 @@ class HistoryGateTests(unittest.TestCase):
         )
         self.assertEqual(findings, [])
 
-    def _run_gate_with_trufflehog_stub(self, stub_body: str) -> subprocess.CompletedProcess[str]:
+    def _scan_with_trufflehog_stub(self, stub_body: str) -> list[check_history_gate.Finding]:
         stub_bin = Path(self._tmp.name) / "stub-bin"
         stub_bin.mkdir(exist_ok=True)
         stub = stub_bin / "trufflehog"
         stub.write_text(f"#!/usr/bin/env bash\n{stub_body}\n", encoding="utf-8")
         stub.chmod(0o755)
-        env = _clean_git_env()
-        env["PATH"] = f"{stub_bin}:{env.get('PATH', '')}"
-        return subprocess.run(
-            [sys.executable, str(GATE_SCRIPT), "--repo", str(self.repo)],
-            capture_output=True,
-            text=True,
-            check=False,
-            env=env,
-        )
+        env_path = f"{stub_bin}:{os.environ.get('PATH', '')}"
+        with patch.dict(os.environ, {"PATH": env_path}):
+            return check_history_gate.scan_repository(
+                self.repo,
+                check_history_gate.GateConfig(),
+            )
 
     def _commit_clean_readme(self) -> None:
         (self.repo / "README.md").write_text("clean\n", encoding="utf-8")
@@ -522,9 +547,17 @@ class HistoryGateTests(unittest.TestCase):
     def test_trufflehog_clean_exit_passes_gate(self) -> None:
         self._commit_clean_readme()
 
-        res = self._run_gate_with_trufflehog_stub("exit 0")
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("PASS: 0 history gate findings", res.stdout)
+        self.assertEqual(self._scan_with_trufflehog_stub("exit 0"), [])
+
+    def test_missing_trufflehog_reports_clean_finding(self) -> None:
+        self._commit_clean_readme()
+
+        with patch.object(check_history_gate.subprocess, "run", side_effect=FileNotFoundError):
+            findings = check_history_gate._check_trufflehog(self.repo)
+
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].category, "trufflehog")
+        self.assertIn("not found", findings[0].detail.lower())
 
     def test_trufflehog_parses_json_findings_and_ignores_noise(self) -> None:
         self._commit_clean_readme()
@@ -560,17 +593,17 @@ class HistoryGateTests(unittest.TestCase):
             "EOF\n"
             "exit 183"
         )
-        res = self._run_gate_with_trufflehog_stub(stub_body)
-        self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+        findings = self._scan_with_trufflehog_stub(stub_body)
+        combined = _format_findings(findings)
+        self.assertEqual(len(findings), 2, combined)
         self.assertIn(
             "[trufflehog] commit:0123456789 (clusters/leaked.yaml): Detector=GitHub verified=True",
-            res.stderr,
+            combined,
         )
         self.assertIn(
             "[trufflehog] commit: (): Detector=Generic verified=False",
-            res.stderr,
+            combined,
         )
-        self.assertIn("FAIL: 2 history gate finding(s)", res.stderr)
 
     def test_trufflehog_nonzero_without_json_findings_fails_closed(self) -> None:
         self._commit_clean_readme()
@@ -579,12 +612,12 @@ class HistoryGateTests(unittest.TestCase):
             "echo 'fatal: unable to open git repo' >&2\n"
             "exit 2"
         )
-        res = self._run_gate_with_trufflehog_stub(stub_body)
-        self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("[trufflehog]", res.stderr)
-        self.assertIn(str(self.repo.resolve()), res.stderr)
-        self.assertIn("trufflehog exited with code 2: fatal: unable to open git repo", res.stderr)
-        self.assertIn("FAIL: 1 history gate finding(s)", res.stderr)
+        findings = self._scan_with_trufflehog_stub(stub_body)
+        combined = _format_findings(findings)
+        self.assertEqual(len(findings), 1, combined)
+        self.assertIn("[trufflehog]", combined)
+        self.assertIn(str(self.repo.resolve()), combined)
+        self.assertIn("trufflehog exited with code 2: fatal: unable to open git repo", combined)
 
 
 if __name__ == "__main__":

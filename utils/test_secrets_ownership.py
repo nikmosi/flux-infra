@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
+from check_history_gate import _is_sops_encrypted
 from manifest_test_helpers import APPS_DIR, CLUSTER_ROOT, load_docs, render_kustomize
 
 SECRETS_DIR = CLUSTER_ROOT / "secrets"
@@ -111,7 +112,7 @@ class SecretsOwnershipTests(unittest.TestCase):
             )
             for key in sorted(required_keys):
                 self.assertTrue(
-                    str(entries[key]).startswith("ENC["),
+                    _is_sops_encrypted(entries[key]),
                     f"{path} key {key!r} is not SOPS-encrypted",
                 )
 
