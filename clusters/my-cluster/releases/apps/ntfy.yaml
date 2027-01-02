@@ -21,7 +21,7 @@ spec:
     persistence:
       storageClassName: "longhorn"
     image:
-      pullPolicy: Always
+      pullPolicy: IfNotPresent
     ingress:
       className: traefik
       hosts:

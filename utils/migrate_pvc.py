@@ -36,7 +36,7 @@ from rich.text import Text
 
 LONGHORN_SC = "longhorn-low"
 MIGRATOR_POD = "data-migrator"
-MIGRATOR_IMAGE = "alpine:latest"
+MIGRATOR_IMAGE = "alpine:3.25.1"
 MIGRATOR_TIMEOUT_S = 1800  # 30 минут максимум на один PVC
 
 # Валидация размера PVC: целое положительное число + двоичный суффикс k8s (Ki/Mi/Gi/Ti/Pi/Ei)

@@ -20,7 +20,7 @@ spec:
     image:
       repository: zot.xinfra.ru/gloria
       tag: "v0.1.2" # {"$imagepolicy": "flux-system:gloria:tag"}
-      pullPolicy: Always
+      pullPolicy: IfNotPresent
     imagePullSecrets:
       - name: zot-reader
     collector:

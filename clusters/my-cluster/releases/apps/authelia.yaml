@@ -23,7 +23,7 @@ spec:
     image:
       registry: ghcr.io
       repository: authelia/authelia
-      pullPolicy: Always
+      pullPolicy: IfNotPresent
 
     rbac:
       enabled: true

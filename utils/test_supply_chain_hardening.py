@@ -7,6 +7,7 @@ import json
 import re
 import unittest
 
+import migrate_pvc
 from manifest_test_helpers import (
     APPS_DIR,
     CLUSTER_ROOT,
@@ -14,11 +15,31 @@ from manifest_test_helpers import (
     RELEASES_ROOT,
     REPO_ROOT,
     load_doc,
+    load_docs,
     load_first_kind,
 )
 
 EXACT_SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 RELEASE_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+$")
+PINNED_ACT_LABEL_RE = re.compile(
+    r"^ubuntu-dind:docker://catthehacker/ubuntu:act-\d{2}\.\d{2}-\d{8}(@sha256:[0-9a-f]{64})?$"
+)
+PINNED_ALPINE_IMAGE_RE = re.compile(r"^alpine:\d+\.\d+\.\d+(@sha256:[0-9a-f]{64})?$")
+
+
+def _find_pull_policy_always(obj: object, prefix: str = "") -> list[str]:
+    hits: list[str] = []
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            path = f"{prefix}.{key}" if prefix else str(key)
+            if key in {"pullPolicy", "imagePullPolicy"} and value == "Always":
+                hits.append(path)
+            else:
+                hits.extend(_find_pull_policy_always(value, path))
+    elif isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            hits.extend(_find_pull_policy_always(item, f"{prefix}[{idx}]"))
+    return hits
 
 EXPECTED_PINNED_HELM_RELEASES = (
     RELEASES_ROOT / "reflector.yaml",
@@ -103,6 +124,52 @@ class SupplyChainHardeningTests(unittest.TestCase):
             ["/var/run/docker.sock"],
             "forgejo-runner valid_volumes must be narrowed to "
             f"['/var/run/docker.sock'], got {valid_volumes!r}",
+        )
+
+    def test_forgejo_runner_pins_act_image_tag(self) -> None:
+        hr = load_doc(APPS_DIR / "forgejo-runner.yaml", "HelmRelease", "forgejo-runner")
+        labels = (
+            hr.get("spec", {})
+            .get("values", {})
+            .get("runner", {})
+            .get("config", {})
+            .get("file", {})
+            .get("runner", {})
+            .get("labels", [])
+        )
+        self.assertTrue(labels, "forgejo-runner must declare at least one runner label")
+        for label in labels:
+            self.assertNotIn(
+                ":act-latest",
+                str(label),
+                f"forgejo-runner label must not use floating :act-latest tag: {label!r}",
+            )
+        dind_labels = [str(label) for label in labels if str(label).startswith("ubuntu-dind:")]
+        self.assertTrue(dind_labels, "forgejo-runner must declare ubuntu-dind label")
+        for label in dind_labels:
+            self.assertRegex(
+                label,
+                PINNED_ACT_LABEL_RE,
+                f"ubuntu-dind label must use a pinned act tag/digest, got {label!r}",
+            )
+
+    def test_cluster_releases_avoid_pull_policy_always(self) -> None:
+        offenders: list[str] = []
+        for path in sorted(RELEASES_ROOT.rglob("*.yaml")):
+            for doc in load_docs(path):
+                for hit in _find_pull_policy_always(doc):
+                    offenders.append(f"{path.relative_to(REPO_ROOT)}:{hit}")
+        self.assertEqual(
+            offenders,
+            [],
+            f"Pinned releases must use IfNotPresent instead of Always: {offenders!r}",
+        )
+
+    def test_migrate_pvc_pins_alpine_image(self) -> None:
+        self.assertRegex(
+            migrate_pvc.MIGRATOR_IMAGE,
+            PINNED_ALPINE_IMAGE_RE,
+            f"migrate_pvc.MIGRATOR_IMAGE must be pinned, got {migrate_pvc.MIGRATOR_IMAGE!r}",
         )
 
     def test_renovate_flux_manager_scans_cluster_manifests(self) -> None:
