@@ -1012,6 +1012,181 @@ class VerifyObservabilityTests(unittest.TestCase):
             )
             self.assertEqual(verify_observability(root), [])
 
+    def test_catches_invalid_alertmanager_matcher_regex_without_crashing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_yaml(root / "clusters/apps/dash.yaml", _valid_dashboard_cm())
+            _write_yaml(
+                root / "clusters/apps/alerts.yaml",
+                {
+                    "apiVersion": "monitoring.coreos.com/v1",
+                    "kind": "PrometheusRule",
+                    "metadata": {
+                        "name": "qingping-alert-rules",
+                        "namespace": "monitoring",
+                        "labels": {"role": "alert-rules"},
+                    },
+                    "spec": {
+                        "groups": [
+                            {
+                                "name": "qingping.rules",
+                                "rules": [
+                                    {
+                                        "alert": "QingpingHighCO2",
+                                        "expr": "x > 1000",
+                                        "for": "5m",
+                                        "labels": {"severity": "warning"},
+                                        "annotations": {"summary": "warn"},
+                                    },
+                                    {
+                                        "alert": "QingpingCriticallyHighCO2",
+                                        "expr": "x > 1400",
+                                        "for": "3m",
+                                        "labels": {"severity": "critical"},
+                                        "annotations": {"summary": "crit"},
+                                    },
+                                ],
+                            }
+                        ]
+                    },
+                },
+            )
+            _write_yaml(
+                root / "clusters/monitoring/kps.yaml",
+                {
+                    "apiVersion": "helm.toolkit.fluxcd.io/v2",
+                    "kind": "HelmRelease",
+                    "metadata": {"name": "kube-prometheus-stack", "namespace": "monitoring"},
+                    "spec": {
+                        "values": {
+                            "alertmanager": {
+                                "config": {
+                                    "inhibit_rules": [
+                                        {
+                                            "source_matchers": ["alertname =~ [unclosed"],
+                                            "target_matchers": ["severity = warning"],
+                                            "equal": ["namespace", "device_name"],
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                },
+            )
+            errors = verify_observability(root)
+            self.assertTrue(
+                any("invalid matcher regex" in e.lower() for e in errors),
+                errors,
+            )
+
+    def test_catches_whitespace_formatted_banned_longhorn_scheduling_promql(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dashboard: dict[str, Any] = {
+                "title": "Longhorn",
+                "graphTooltip": 1,
+                "refresh": "30s",
+                "templating": {"list": []},
+                "panels": [
+                    {
+                        "id": 1,
+                        "type": "stat",
+                        "title": "Schedulable Nodes",
+                        "gridPos": {"x": 0, "y": 0, "w": 6, "h": 4},
+                        "targets": [
+                            {
+                                "expr": (
+                                    'count( longhorn_node_status{ condition = "allowScheduling" } '
+                                    "== 0 )"
+                                )
+                            }
+                        ],
+                    }
+                ],
+            }
+            _write_yaml(
+                root / "clusters/apps/longhorn.yaml",
+                _valid_dashboard_cm(
+                    "longhorn-grafana-dashboard",
+                    dashboard=dashboard,
+                    filename="longhorn.json",
+                ),
+            )
+            _write_yaml(root / "clusters/apps/alerts.yaml", _valid_prometheus_rule())
+            errors = verify_observability(root)
+            self.assertTrue(
+                any("buggy schedulable nodes" in e for e in errors),
+                errors,
+            )
+
+    def test_catches_missing_or_non_positive_grid_pos_dimensions(self) -> None:
+        cases = (
+            ("missing_w", {"x": 0, "y": 0, "h": 4}),
+            ("missing_h", {"x": 0, "y": 0, "w": 6}),
+            ("zero_w", {"x": 0, "y": 0, "w": 0, "h": 4}),
+            ("negative_h", {"x": 0, "y": 0, "w": 6, "h": -2}),
+        )
+        for case_name, grid_pos in cases:
+            with self.subTest(case=case_name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                panels = [
+                    {
+                        "id": 1,
+                        "type": "stat",
+                        "title": "Bad Dim Panel",
+                        "gridPos": grid_pos,
+                    }
+                ]
+                _write_yaml(
+                    root / "clusters/apps/dash.yaml",
+                    _valid_dashboard_cm(panels=panels),
+                )
+                _write_yaml(root / "clusters/apps/alerts.yaml", _valid_prometheus_rule())
+                errors = verify_observability(root)
+                self.assertTrue(
+                    any("Bad Dim Panel" in e and "gridPos" in e for e in errors),
+                    errors,
+                )
+
+    def test_guards_against_unhashable_panel_ids_and_templating_var_names(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            panels: list[dict[str, Any]] = [
+                {
+                    "id": {"nested": 1},
+                    "type": "stat",
+                    "title": "Dict Id Panel",
+                    "gridPos": {"x": 0, "y": 0, "w": 6, "h": 4},
+                },
+                {
+                    "id": [2],
+                    "type": "stat",
+                    "title": "List Id Panel",
+                    "gridPos": {"x": 6, "y": 0, "w": 6, "h": 4},
+                },
+            ]
+            longhorn_dashboard: dict[str, Any] = {
+                "title": "Longhorn",
+                "graphTooltip": 1,
+                "refresh": "30s",
+                "templating": {"list": [{"name": ["bad"]}, {"name": {"also": "bad"}}]},
+                "panels": [],
+            }
+            _write_yaml(root / "clusters/apps/dash.yaml", _valid_dashboard_cm(panels=panels))
+            _write_yaml(
+                root / "clusters/apps/longhorn.yaml",
+                _valid_dashboard_cm(
+                    "longhorn-grafana-dashboard",
+                    dashboard=longhorn_dashboard,
+                    filename="longhorn.json",
+                ),
+            )
+            _write_yaml(root / "clusters/apps/alerts.yaml", _valid_prometheus_rule())
+            errors = verify_observability(root)
+            self.assertTrue(any("unhashable id" in e.lower() for e in errors), errors)
+            self.assertTrue(any("non-string name" in e.lower() for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()
