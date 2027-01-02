@@ -776,6 +776,96 @@ class SharedValidatorTests(unittest.TestCase):
             result = _run_script(VALIDATE_RENDERED_SCRIPT, manifest)
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_validate_rendered_fails_on_unknown_kind_without_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            schema_dir = root / "schemas"
+            schema_dir.mkdir()
+            manifest = root / "mystery.yaml"
+            manifest.write_text(
+                "apiVersion: example.com/v1\n"
+                "kind: MysteryWidget\n"
+                "metadata:\n"
+                "  name: mystery\n",
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env["CRD_SCHEMA_LOCATION"] = (
+                f"{schema_dir}/{{{{.Group}}}}/{{{{.ResourceKind}}}}_{{{{.ResourceAPIVersion}}}}.json"
+            )
+            result = _run_script(VALIDATE_RENDERED_SCRIPT, manifest, env=env)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("could not find schema", result.stdout + result.stderr)
+
+    def test_validate_rendered_validates_core_kinds_instead_of_skipping(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            schema_dir = root / "schemas"
+            schema_dir.mkdir()
+            manifest = root / "cm.yaml"
+            manifest.write_text(
+                "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo\ndata:\n  k: v\n",
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env["CRD_SCHEMA_LOCATION"] = (
+                f"{schema_dir}/{{{{.Group}}}}/{{{{.ResourceKind}}}}_{{{{.ResourceAPIVersion}}}}.json"
+            )
+            result = _run_script(VALIDATE_RENDERED_SCRIPT, manifest, env=env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("Valid: 1", result.stdout)
+            self.assertIn("Skipped: 0", result.stdout)
+
+    def test_validate_rendered_skips_only_explicit_apiextensions_crd_gvk(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            schema_dir = root / "schemas"
+            schema_dir.mkdir()
+            crd = root / "crd.yaml"
+            crd.write_text(
+                "apiVersion: apiextensions.k8s.io/v1\n"
+                "kind: CustomResourceDefinition\n"
+                "metadata:\n"
+                "  name: widgets.example.com\n"
+                "spec:\n"
+                "  group: example.com\n"
+                "  names:\n"
+                "    plural: widgets\n"
+                "    kind: Widget\n"
+                "  scope: Namespaced\n"
+                "  versions:\n"
+                "    - name: v1\n"
+                "      served: true\n"
+                "      storage: true\n"
+                "      schema:\n"
+                "        openAPIV3Schema:\n"
+                "          type: object\n",
+                encoding="utf-8",
+            )
+            fake_crd = root / "fake-crd.yaml"
+            fake_crd.write_text(
+                "apiVersion: example.com/v1\n"
+                "kind: CustomResourceDefinition\n"
+                "metadata:\n"
+                "  name: fake\n",
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env["CRD_SCHEMA_LOCATION"] = (
+                f"{schema_dir}/{{{{.Group}}}}/{{{{.ResourceKind}}}}_{{{{.ResourceAPIVersion}}}}.json"
+            )
+            valid_result = _run_script(VALIDATE_RENDERED_SCRIPT, crd, env=env)
+            self.assertEqual(
+                valid_result.returncode, 0, valid_result.stdout + valid_result.stderr
+            )
+            self.assertIn("Skipped: 1", valid_result.stdout)
+
+            fake_result = _run_script(VALIDATE_RENDERED_SCRIPT, fake_crd, env=env)
+            self.assertNotEqual(
+                fake_result.returncode, 0, fake_result.stdout + fake_result.stderr
+            )
+            self.assertIn("could not find schema", fake_result.stdout + fake_result.stderr)
+
     def test_validate_kubernetes_skips_encrypted_templates_and_patches(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

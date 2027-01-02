@@ -20,10 +20,17 @@ fi
 
 kubernetes-validate --strict --quiet "$tmp"
 
+# GVKs that genuinely lack upstream kubeconform schemas (validated by kubernetes-validate --strict above).
+kubeconform_skip_gvks=(
+  "apiextensions.k8s.io/v1/CustomResourceDefinition"
+)
+kubeconform_skip_csv="$(IFS=,; printf '%s' "${kubeconform_skip_gvks[*]}")"
+
 kubeconform \
   -strict \
   -summary \
-  -ignore-missing-schemas \
+  -skip "$kubeconform_skip_csv" \
   -cache "$kubeconform_cache_dir" \
+  -schema-location default \
   -schema-location "$crd_schema_location" \
   "$tmp"
