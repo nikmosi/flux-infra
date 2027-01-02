@@ -230,7 +230,7 @@ spec:
 
       authentication_backend:
         password_reset:
-          disable: false
+          disable: true
         password_change:
           disable: false
         refresh_interval: 5 minutes
@@ -291,7 +291,7 @@ spec:
             policy: two_factor
           - domain:
               - pgadmin.xinfra.ru
-            policy: one_factor
+            policy: two_factor
           - domain:
               - "*.xinfra.ru"
             policy: two_factor
@@ -355,9 +355,9 @@ spec:
             device_code: 10 minutes
             custom:
               gemini_spark:
-                access_token: 30 days
+                access_token: 1 hour
                 refresh_token: 90 days
-                id_token: 30 days
+                id_token: 1 hour
           enforce_pkce: public_clients_only
           enable_pkce_plain_challenge: false
           enable_jwt_access_token_stateless_introspection: false
@@ -457,7 +457,8 @@ spec:
               grant_types:
                 - authorization_code
                 - refresh_token
-              require_pkce: false
+              require_pkce: true
+              pkce_challenge_method: S256
               token_endpoint_auth_method: client_secret_basic
 
             - client_id: GF5EXFDkYc1wzKOVEZXI4LHAOevsPz7J7g1ag95Y
@@ -503,7 +504,8 @@ spec:
                 - code
               grant_types:
                 - authorization_code
-              require_pkce: false
+              require_pkce: true
+              pkce_challenge_method: S256
               token_endpoint_auth_method: client_secret_basic
 
             - client_id: homebox
@@ -525,7 +527,8 @@ spec:
                 - code
               grant_types:
                 - authorization_code
-              require_pkce: false
+              require_pkce: true
+              pkce_challenge_method: S256
               token_endpoint_auth_method: client_secret_basic
 
             - client_id: gemini-spark
@@ -548,12 +551,6 @@ spec:
                 - https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-${GOOGLE_ACCOUNT_ID}-mcp-homebox_xinfra_ru
                 - https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-${GOOGLE_ACCOUNT_ID}-mcp-forgejo_xinfra_ru
                 - https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-${GOOGLE_ACCOUNT_ID}-mcp-grep_xinfra_ru
-                - https://vertexaisearch.cloud.google.com/oauth-redirect
-                - https://gemini.google.com/oauth-redirect
-                - https://gemini.google.com/api/oauth/callback
-                - https://oauth-redirect.googleusercontent.com/r/gemini
-                - https://oauth-redirect.googleusercontent.com
-                - https://developers.google.com/oauth-redirect
               scopes:
                 - openid
                 - profile
