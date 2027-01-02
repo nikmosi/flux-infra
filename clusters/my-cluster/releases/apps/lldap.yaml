@@ -16,6 +16,8 @@ spec:
       interval: 1h
   values:
     lldap:
+      updateStrategy:
+        type: Recreate
       image:
         pullPolicy: IfNotPresent
       persistence:

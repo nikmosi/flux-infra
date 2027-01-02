@@ -118,6 +118,8 @@ class ManifestHygieneTests(unittest.TestCase):
         persistence = lldap_hr["spec"]["values"].get("lldap", {}).get("persistence", {})
         self.assertIs(persistence.get("enabled"), True)
         self.assertEqual(persistence.get("storageClass"), "longhorn")
+        update_strategy = lldap_hr["spec"]["values"].get("lldap", {}).get("updateStrategy", {})
+        self.assertEqual(update_strategy.get("type"), "Recreate")
 
     def test_zot_manifest_excludes_helm_docs_table(self) -> None:
         zot_path = CLUSTER_ROOT / "releases" / "apps" / "zot.yaml"
