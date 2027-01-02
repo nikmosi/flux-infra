@@ -33,6 +33,9 @@ metadata:
   name: database
   labels:
     name: database
+    # baseline keeps CNPG, immich-postgres, and pgadmin4 working; audit live pods
+    # before tightening to restricted.
+    pod-security.kubernetes.io/enforce: baseline
 ---
 apiVersion: v1
 kind: Namespace

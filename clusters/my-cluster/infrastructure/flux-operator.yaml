@@ -33,11 +33,20 @@ spec:
   chartRef:
     kind: OCIRepository
     name: flux-operator
+  install:
+    remediation:
+      retries: 3
   upgrade:
     strategy:
       name: RetryOnFailure
       retryInterval: 5m
+    remediation:
+      retries: 3
   values:
     resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
       limits:
         cpu: 500m
+        memory: 512Mi

@@ -19,7 +19,17 @@ spec:
       - name: zot-reader
     image:
       repository: zot.xinfra.ru/forgesync
+      # Pinned to match apps-charts k8s/apps/forgesync appVersion (no ImagePolicy yet;
+      # zot.xinfra.ru/forgesync tag list is not reachable offline).
+      tag: "v1.2.0"
       pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 25m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 256Mi
     source: "https://git.xinfra.ru/api/v1"
     defaults:
       exclude:

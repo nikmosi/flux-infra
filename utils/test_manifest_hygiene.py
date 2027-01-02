@@ -157,6 +157,16 @@ class ManifestHygieneTests(unittest.TestCase):
         self.assertNotIn("#   name: database", ns_text)
         load_doc(ns_path, "Namespace", "database")
 
+    def test_database_namespace_has_pss_enforce_label(self) -> None:
+        ns_path = CLUSTER_ROOT / "infrastructure" / "namespaces" / "namespaces.yaml"
+        ns = load_doc(ns_path, "Namespace", "database")
+        enforce = ns.get("metadata", {}).get("labels", {}).get("pod-security.kubernetes.io/enforce")
+        self.assertIn(
+            enforce,
+            ("baseline", "restricted"),
+            f"database namespace must enforce baseline or restricted PSS, got {enforce!r}",
+        )
+
     def test_redundant_flux_fields_removed(self) -> None:
         forgesync = load_doc(
             CLUSTER_ROOT / "releases" / "apps" / "forgesync.yaml",
