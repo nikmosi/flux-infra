@@ -14,7 +14,7 @@ Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `doc
 
 ### Dev shell & validation
 
-Run `kustomize`, `sops`, `validate-*`, `git commit`, and `git push` directly when already inside `devenv shell`; otherwise wrap them with `devenv shell -- <cmd>` so git hooks find devenv scripts on `PATH`.
+Run `kustomize`, `sops`, `validate-*`, and hook-triggering `git` commands (`git commit`, `git push`, including `git push --delete`) directly when already inside `devenv shell`; otherwise wrap them with `devenv shell -- <cmd>` so git hooks refresh `.pre-commit-config.yaml` for the current worktree and find devenv scripts on `PATH`. Run `devenv shell -- validate-all` (or chain commands inside one `devenv shell -- bash -c '...'`) instead of spawning parallel `devenv shell` instances.
 
 ### Sibling repositories
 
