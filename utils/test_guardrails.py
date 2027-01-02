@@ -1122,7 +1122,7 @@ class TruffleHogPrePushTests(unittest.TestCase):
         args_file = root / "trufflehog-args.txt"
         stub = root / "fake-trufflehog.sh"
         stub.write_text(
-            f"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > {args_file!s}\n",
+            f"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > {shlex.quote(str(args_file))}\n",
             encoding="utf-8",
         )
         stub.chmod(0o755)

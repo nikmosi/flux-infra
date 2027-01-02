@@ -129,9 +129,15 @@ def _has_unencrypted_last_applied(node: Any) -> bool:
     return False
 
 
+def _is_helm_template_path(path: str) -> bool:
+    return path.startswith("templates/") or "/templates/" in path
+
+
 def _check_yaml_blob(sha: str, paths: list[str], text: str) -> list[Finding]:
     findings: list[Finding] = []
-    yaml_paths = [p for p in paths if p.endswith((".yaml", ".yml")) and "/templates/" not in p]
+    yaml_paths = [
+        p for p in paths if p.endswith((".yaml", ".yml")) and not _is_helm_template_path(p)
+    ]
     if not yaml_paths:
         return findings
 
@@ -395,19 +401,28 @@ def _extract_trufflehog_git_meta(obj: dict[str, Any]) -> dict[str, Any]:
 
 def _check_trufflehog(repo: Path) -> list[Finding]:
     abs_repo = repo.resolve()
-    proc = subprocess.run(
-        [
-            "trufflehog",
-            "git",
-            f"file://{abs_repo}",
-            "--results=verified,unknown,unverified",
-            "--json",
-            "--fail",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            [
+                "trufflehog",
+                "git",
+                f"file://{abs_repo}",
+                "--results=verified,unknown,unverified",
+                "--json",
+                "--fail",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError:
+        return [
+            Finding(
+                category="trufflehog",
+                location=str(abs_repo),
+                detail="trufflehog executable not found in PATH",
+            )
+        ]
     if proc.returncode == 0:
         return []
     findings: list[Finding] = []
