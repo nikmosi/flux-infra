@@ -4,14 +4,16 @@ set -euo pipefail
 trufflehog_bin="${TRUFFLEHOG_BIN:-trufflehog}"
 
 since_commit=""
-upstream="$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)"
-if [[ -n "$upstream" ]]; then
-  since_commit="$(git merge-base HEAD "$upstream" 2>/dev/null || true)"
-fi
-
-if [[ -z "$since_commit" && -n "${PRE_COMMIT_FROM_REF:-}" && "$PRE_COMMIT_FROM_REF" != "0000000000000000000000000000000000000000" ]]; then
+if [[ -n "${PRE_COMMIT_FROM_REF:-}" && "$PRE_COMMIT_FROM_REF" != "0000000000000000000000000000000000000000" ]]; then
   if git rev-parse --verify --quiet "${PRE_COMMIT_FROM_REF}^{commit}" >/dev/null 2>&1; then
     since_commit="$(git merge-base HEAD "${PRE_COMMIT_FROM_REF}^{commit}" 2>/dev/null || true)"
+  fi
+fi
+
+if [[ -z "$since_commit" ]]; then
+  upstream="$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)"
+  if [[ -n "$upstream" ]]; then
+    since_commit="$(git merge-base HEAD "$upstream" 2>/dev/null || true)"
   fi
 fi
 

@@ -14,6 +14,9 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  YQ_VERSION: v4.53.3
+
 jobs:
   secrets:
     name: Secrets
@@ -23,6 +26,15 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      - name: Install yq
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          curl -fsSL -o "$HOME/.local/bin/yq" \
+            "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+          chmod +x "$HOME/.local/bin/yq"
 
       - name: Check secret guardrails
         run: ./scripts/check-secret-guardrails.sh
@@ -67,7 +79,6 @@ jobs:
       KUSTOMIZE_VERSION: v5.8.3
       NIXFMT_VERSION: v1.5.0
       YAMLLINT_VERSION: "1.38.0"
-      YQ_VERSION: v4.53.3
     steps:
       - name: Checkout
         uses: actions/checkout@v7

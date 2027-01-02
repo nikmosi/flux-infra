@@ -13,23 +13,17 @@ from pathlib import Path
 from unittest.mock import patch
 
 import check_history_gate
-from manifest_test_helpers import REPO_ROOT
+from manifest_test_helpers import REPO_ROOT, clean_git_env, run_git
 
 GATE_SCRIPT = REPO_ROOT / "utils" / "check_history_gate.py"
 
 
 def _clean_git_env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return clean_git_env()
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
-        ["git", "-C", str(repo), *args],
-        check=True,
-        capture_output=True,
-        text=True,
-        env=_clean_git_env(),
-    )
+    run_git(repo, *args)
 
 
 def _run_gate(
@@ -604,6 +598,73 @@ class HistoryGateTests(unittest.TestCase):
             "[trufflehog] commit: (): Detector=Generic verified=False",
             combined,
         )
+
+    def test_rejects_plaintext_secret_duplicated_under_templates_path(self) -> None:
+        plaintext_secret = (
+            "apiVersion: v1\n"
+            "kind: Secret\n"
+            "metadata:\n"
+            "  name: dup-leak\n"
+            "stringData:\n"
+            "  token: leaked\n"
+        )
+        # Commit under clusters/ first, then add the exact same blob under templates/ in a
+        # newer commit so rev-list --objects --all attributes the shared SHA to templates/.
+        (self.repo / "clusters").mkdir()
+        (self.repo / "clusters" / "z-secret.yaml").write_text(plaintext_secret, encoding="utf-8")
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "feat: add cluster secret blob")
+        (self.repo / "templates").mkdir()
+        (self.repo / "templates" / "a-secret.yaml").write_text(plaintext_secret, encoding="utf-8")
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "feat: duplicate secret blob under templates")
+
+        findings = _scan(self.repo)
+        combined = _format_findings(findings)
+        self.assertTrue(
+            any(f.category == "plaintext-secret" for f in findings),
+            f"expected plaintext-secret finding for duplicated blob, got:\n{combined}",
+        )
+
+    def test_loads_json_config_via_cli(self) -> None:
+        (self.repo / "app.yaml").write_text("host: internal.example.test\n", encoding="utf-8")
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "feat: add forbidden literal")
+
+        res = _run_gate(
+            self.repo,
+            config={
+                "forbidden_emails": ["blocked@example.org"],
+                "forbidden_path_globs": ["secrets/*"],
+                "forbidden_literals": ["INTERNAL.EXAMPLE.TEST"],
+                "forbidden_regexes": [r"host:\s+\w+\.example\.test"],
+            },
+        )
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("[forbidden-content]", res.stderr)
+
+    def test_trufflehog_uses_file_uri_for_paths_with_spaces(self) -> None:
+        spaced_repo = Path(self._tmp.name) / "repo with spaces"
+        spaced_repo.mkdir()
+        _git(spaced_repo, "init", "-b", "main")
+        _git(spaced_repo, "config", "user.name", "Test User")
+        _git(spaced_repo, "config", "user.email", "test@example.com")
+        (spaced_repo / "README.md").write_text("clean\n", encoding="utf-8")
+        _git(spaced_repo, "add", ".")
+        _git(spaced_repo, "commit", "-m", "docs: clean")
+
+        captured: list[list[str]] = []
+
+        def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            captured.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with patch.object(check_history_gate.subprocess, "run", side_effect=fake_run):
+            findings = check_history_gate._check_trufflehog(spaced_repo)
+
+        self.assertEqual(findings, [])
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(captured[0][2], spaced_repo.resolve().as_uri())
 
     def test_trufflehog_nonzero_without_json_findings_fails_closed(self) -> None:
         self._commit_clean_readme()
