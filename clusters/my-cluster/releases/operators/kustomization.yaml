@@ -5,6 +5,7 @@ resources:
 - cnpg.yaml
 - kube-prometheus-stack.yaml
 - longhorn.yaml
+- prometheus-remote-write-auth.yaml
 patches:
 - path: patches/helmrelease-defaults.yaml
   target:

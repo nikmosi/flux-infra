@@ -154,6 +154,7 @@ class StorageProtectionTests(unittest.TestCase):
         persistence = longhorn_hr["spec"]["values"]["persistence"]
         self.assertIs(persistence["defaultClass"], True)
         self.assertGreaterEqual(int(persistence["defaultClassReplicaCount"]), 3)
+        self.assertEqual(persistence.get("reclaimPolicy"), "Retain")
 
         low = load_doc(
             REPO_ROOT / "clusters/my-cluster/infrastructure/storage/storageclasses.yaml",

@@ -35,7 +35,6 @@ resources:
 - plane.yaml
 - qinping-air-monitor.yaml
 - qingping-alerts.yaml
-- prometheus-remote-write-auth.yaml
 - pvcs.yaml
 - rabbitmq-topology.yaml
 - rabbitmq.yaml

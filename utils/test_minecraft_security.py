@@ -165,6 +165,28 @@ class MinecraftSecurityTests(unittest.TestCase):
         self.assertIn("offline v3 UUID", text)
         self.assertIn("spoofing", text)
 
+    def test_backup_role_uses_least_privilege_resource_names(self) -> None:
+        role = load_doc(MINECRAFT_BACKUP_MANIFEST, "Role", "minecraft-backup-apps")
+        self.assertEqual(role["metadata"]["namespace"], "apps")
+
+        rules_by_resource = {}
+        for rule in role["rules"]:
+            self.assertNotIn("list", rule["verbs"], f"unnecessary list verb in rule: {rule}")
+            for resource in rule["resources"]:
+                rules_by_resource[resource] = rule
+
+        self.assertEqual(rules_by_resource["pods"].get("resourceNames"), ["minecraft-0"])
+        self.assertEqual(set(rules_by_resource["pods"]["verbs"]), {"get"})
+
+        self.assertEqual(rules_by_resource["pods/exec"].get("resourceNames"), ["minecraft-0"])
+        self.assertEqual(set(rules_by_resource["pods/exec"]["verbs"]), {"create", "get"})
+
+        self.assertEqual(
+            rules_by_resource["persistentvolumeclaims"].get("resourceNames"),
+            ["minecraft-data"],
+        )
+        self.assertEqual(set(rules_by_resource["persistentvolumeclaims"]["verbs"]), {"get"})
+
 
 if __name__ == "__main__":
     unittest.main()

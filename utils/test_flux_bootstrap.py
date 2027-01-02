@@ -16,6 +16,7 @@ TRAEFIK_CR_KINDS = {"Middleware", "TLSOption", "IngressRoute"}
 EXPECTED_CLUSTER_TRAEFIK_CRS = {
     ("Middleware", "security", "forwardauth-authelia-cookie"),
     ("Middleware", "longhorn-system", "longhorn-buffering"),
+    ("Middleware", "monitoring", "prometheus-remote-write-basic-auth"),
     ("TLSOption", "networking", "mtls-strict"),
     ("IngressRoute", "flux-system", "flux-web-ui"),
 }
@@ -328,6 +329,25 @@ class FluxColdBootstrapTests(unittest.TestCase):
         operator_hrs = _helm_releases(render_kustomize(_stage_path(stages["platform-operators"])))
         longhorn = operator_hrs[("longhorn-system", "longhorn")]
         self.assertEqual(longhorn["spec"].get("interval"), "10m")
+
+    def test_prometheus_remote_write_middleware_in_platform_operators(self) -> None:
+        stages = _load_stages()
+        operator_docs = render_kustomize(_stage_path(stages["platform-operators"]))
+        app_docs = render_kustomize(_stage_path(stages["apps"]))
+        target = ("Middleware", "monitoring", "prometheus-remote-write-basic-auth")
+
+        def _keys(docs: tuple[dict[str, Any], ...]) -> set[tuple[str, str, str]]:
+            return {
+                (
+                    str(doc.get("kind")),
+                    str(doc.get("metadata", {}).get("namespace", "")),
+                    str(doc.get("metadata", {}).get("name", "")),
+                )
+                for doc in docs
+            }
+
+        self.assertIn(target, _keys(operator_docs))
+        self.assertNotIn(target, _keys(app_docs))
 
 
 if __name__ == "__main__":
