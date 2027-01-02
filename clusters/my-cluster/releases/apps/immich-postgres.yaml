@@ -69,6 +69,8 @@ spec:
     initdb:
       database: immich
       owner: immich
+      secret:
+        name: immich-db-user
       postInitApplicationSQL:
         - CREATE EXTENSION IF NOT EXISTS "vectors";
         - CREATE EXTENSION IF NOT EXISTS "cube";

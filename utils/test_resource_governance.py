@@ -90,6 +90,24 @@ class ResourceGovernanceTests(unittest.TestCase):
                 "immich-postgres superuser: true must be documented with a comment explaining why",
             )
 
+    def test_immich_postgres_initdb_uses_immich_db_user_secret(self) -> None:
+        cluster = load_doc(APPS_DIR / "immich-postgres.yaml", "Cluster", "immich-postgres")
+        role = load_doc(
+            APPS_DIR / "immich-postgres.yaml",
+            "DatabaseRole",
+            "immich-postgres-role-immich",
+        )
+        initdb_secret = (
+            cluster["spec"]
+            .get("bootstrap", {})
+            .get("initdb", {})
+            .get("secret", {})
+            .get("name")
+        )
+        role_secret = role["spec"]["passwordSecret"]["name"]
+        self.assertEqual(initdb_secret, role_secret)
+        self.assertEqual(initdb_secret, "immich-db-user")
+
     def test_flux_operator_has_resources_and_remediation(self) -> None:
         hr = load_doc(
             CLUSTER_ROOT / "infrastructure" / "flux-operator.yaml",
