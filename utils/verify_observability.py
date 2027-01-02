@@ -64,6 +64,9 @@ _AM_MATCHER_RE = re.compile(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*(=~|!~|!=|=)\s*(.*?)
 _ABSENT_READY_RE = re.compile(
     r'absent\(\s*longhorn_node_status\{\s*condition\s*=\s*"ready"\s*\}\s*\)'
 )
+_BANNED_LONGHORN_SCHEDULING_RE = re.compile(
+    r'count\(\s*longhorn_node_status\{\s*condition\s*=\s*"allowScheduling"\s*\}\s*==\s*0\s*\)'
+)
 
 
 def _iter_manifest_files(repo_root: Path) -> list[Path]:
@@ -132,11 +135,24 @@ def _parse_grid_pos(
     coords: dict[str, int] = {}
     invalid = False
     for axis in ("x", "y", "w", "h"):
+        if axis in ("w", "h") and axis not in grid:
+            errors.append(
+                f"{label}: panel '{panel.get('title')}' (id={panel.get('id')}) "
+                f"missing required gridPos.{axis} (expected positive integer)"
+            )
+            invalid = True
+            continue
         value = grid.get(axis, 0)
         if not _is_strict_int(value):
             errors.append(
                 f"{label}: panel '{panel.get('title')}' (id={panel.get('id')}) "
                 f"has invalid gridPos.{axis}={value!r} (expected integer)"
+            )
+            invalid = True
+        elif axis in ("w", "h") and value <= 0:
+            errors.append(
+                f"{label}: panel '{panel.get('title')}' (id={panel.get('id')}) "
+                f"has invalid gridPos.{axis}={value!r} (expected positive integer)"
             )
             invalid = True
         else:
@@ -221,7 +237,15 @@ def _check_longhorn_dashboard(
     raw_templating = dashboard.get("templating")
     raw_list = raw_templating.get("list") if isinstance(raw_templating, dict) else None
     templating = raw_list if isinstance(raw_list, list) else []
-    var_names = {v.get("name") for v in templating if isinstance(v, dict)}
+    var_names: set[str] = set()
+    for var in templating:
+        if not isinstance(var, dict):
+            continue
+        var_name = var.get("name")
+        if not isinstance(var_name, str):
+            errors.append(f"{label}: templating variable has non-string name {var_name!r}")
+            continue
+        var_names.add(var_name)
     missing_vars = LONGHORN_REQUIRED_VARS - var_names
     if missing_vars:
         errors.append(f"{label}: missing template variables {sorted(missing_vars)}")
@@ -231,7 +255,7 @@ def _check_longhorn_dashboard(
         if not any(token in all_exprs for token in alternatives):
             errors.append(f"{label}: missing required query matching {' or '.join(alternatives)}")
 
-    if 'count(longhorn_node_status{condition="allowScheduling"}==0)' in all_exprs:
+    if _BANNED_LONGHORN_SCHEDULING_RE.search(all_exprs):
         errors.append(f"{label}: contains buggy schedulable nodes subtraction formula")
 
     for title, expected_state in LONGHORN_ROBUSTNESS_PANEL_STATES.items():
@@ -353,8 +377,22 @@ def _verify_dashboard_configmap(
         top_panels = [p for p in raw_panels if isinstance(p, dict)]
         all_panels = _collect_all_panels(top_panels)
 
-        panel_ids = [p.get("id") for p in all_panels if p.get("id") is not None]
-        if len(panel_ids) != len(set(panel_ids)):
+        seen_panel_ids: set[Any] = set()
+        duplicate_panel_ids = False
+        for panel in all_panels:
+            panel_id = panel.get("id")
+            if panel_id is None:
+                continue
+            try:
+                if panel_id in seen_panel_ids:
+                    duplicate_panel_ids = True
+                else:
+                    seen_panel_ids.add(panel_id)
+            except TypeError:
+                errors.append(
+                    f"{label}: panel '{panel.get('title')}' has unhashable id={panel_id!r}"
+                )
+        if duplicate_panel_ids:
             errors.append(f"{label}: duplicate panel IDs detected")
 
         _check_grid_overlaps(top_panels, label, errors)
@@ -393,11 +431,41 @@ def _labels_match_am_matchers(labels: dict[str, str], matchers: list[Any]) -> bo
             return False
         if op == "!=" and actual == expected:
             return False
-        if op == "=~" and re.fullmatch(expected, actual) is None:
-            return False
-        if op == "!~" and re.fullmatch(expected, actual) is not None:
-            return False
+        if op in {"=~", "!~"}:
+            try:
+                matched = re.fullmatch(expected, actual) is not None
+            except re.error:
+                return False
+            if op == "=~" and not matched:
+                return False
+            if op == "!~" and matched:
+                return False
     return True
+
+
+def _validate_inhibit_rule_regexes(
+    inhibit_rules: list[dict[str, Any]],
+    errors: list[str],
+) -> None:
+    for rule in inhibit_rules:
+        for field in ("source_matchers", "target_matchers"):
+            matchers = rule.get(field)
+            if not isinstance(matchers, list):
+                continue
+            for item in matchers:
+                if not isinstance(item, str):
+                    continue
+                parsed = _parse_am_matcher(item)
+                if parsed is None:
+                    continue
+                _name, op, expected = parsed
+                if op in {"=~", "!~"}:
+                    try:
+                        re.compile(expected)
+                    except re.error as exc:
+                        errors.append(
+                            f"Alertmanager inhibit_rules has invalid matcher regex {item!r}: {exc}"
+                        )
 
 
 def _check_alert_inhibition_pairs(
@@ -405,6 +473,7 @@ def _check_alert_inhibition_pairs(
     inhibit_rules: list[dict[str, Any]],
     errors: list[str],
 ) -> None:
+    _validate_inhibit_rule_regexes(inhibit_rules, errors)
     for crit_name, warn_name, required_equal in ALERT_INHIBITION_PAIRS:
         if crit_name not in alerts_by_name or warn_name not in alerts_by_name:
             continue
