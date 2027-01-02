@@ -7,4 +7,3 @@ metadata:
 data:
   TIMEZONE: "Asia/Novosibirsk"
   CLUSTER_DOMAIN: "xinfra.ru"
-  POSTGRES_HOST: "lab-postgres-rw.database.svc.cluster.local"
