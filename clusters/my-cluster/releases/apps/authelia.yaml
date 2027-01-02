@@ -44,6 +44,7 @@ spec:
         secret: wildcard-xinfra-ru-tls
       traefikCRD:
         enabled: true
+        strategy: wrr
         entryPoints:
           - websecure
         middlewares:

@@ -101,6 +101,19 @@ class ManifestHygieneTests(unittest.TestCase):
         self.assertEqual(hr["spec"]["install"].get("crds"), "CreateReplace")
         self.assertEqual(hr["spec"]["upgrade"].get("crds"), "CreateReplace")
 
+    def test_traefik_pod_disruption_budget_is_top_level(self) -> None:
+        hr = load_doc(
+            CLUSTER_ROOT / "infrastructure" / "traefik" / "traefik-helmrelease.yaml",
+            "HelmRelease",
+            "traefik",
+        )
+        values = hr["spec"]["values"]
+        self.assertNotIn("podDisruptionBudget", values.get("deployment", {}))
+        self.assertEqual(
+            values.get("podDisruptionBudget"),
+            {"enabled": True, "minAvailable": 1},
+        )
+
     def test_all_helm_repositories_are_referenced(self) -> None:
         # Checks the Public GitOps Contour only (Private Operational Overlay is out of repo).
         declared = _resource_names(
@@ -303,6 +316,11 @@ class ManifestHygieneTests(unittest.TestCase):
         self.assertTrue(ingress.get("enabled"), "authelia ingress must be enabled")
         traefik_crd = ingress.get("traefikCRD", {})
         self.assertTrue(traefik_crd.get("enabled"), "authelia ingress.traefikCRD must be enabled")
+        self.assertEqual(
+            traefik_crd.get("strategy"),
+            "wrr",
+            "authelia ingress.traefikCRD.strategy must use wrr instead of deprecated RoundRobin",
+        )
         self.assertFalse(
             traefik_crd.get("disableIngressRoute", False),
             "authelia must use chart-managed IngressRoute instead of standard Ingress",
