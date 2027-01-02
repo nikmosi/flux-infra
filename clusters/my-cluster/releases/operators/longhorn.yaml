@@ -25,6 +25,7 @@ spec:
     persistence:
       defaultClass: true
       defaultClassReplicaCount: 3
+      reclaimPolicy: Retain
     defaultSettings:
       defaultReplicaCount: 3
       removeSnapshotsDuringFilesystemTrim: "true"
