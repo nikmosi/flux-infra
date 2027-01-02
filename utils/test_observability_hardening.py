@@ -353,6 +353,47 @@ class ObservabilityHardeningTests(unittest.TestCase):
                 self.assertIn(lbl, expr, f"{alert_name} must preserve label {lbl!r}")
             self.assertIn(threshold, expr, f"{alert_name}: {expr!r}")
 
+    def test_longhorn_allows_prometheus_metrics_scraping(self) -> None:
+        hr = load_doc(OPERATORS_DIR / "longhorn.yaml", "HelmRelease", "longhorn")
+        sources = hr["spec"]["values"].get("networkPolicies", {}).get("metricsScrapeSources")
+        self.assertIsInstance(
+            sources,
+            list,
+            "Longhorn must configure networkPolicies.metricsScrapeSources",
+        )
+        self.assertTrue(
+            sources,
+            "Longhorn networkPolicies.metricsScrapeSources must not be empty",
+        )
+        for entry in sources:
+            self.assertIsInstance(entry, dict)
+            self.assertTrue(
+                entry.get("namespaceSelector"),
+                "metricsScrapeSources entry must scope namespaceSelector "
+                "(TCP/9500 also serves the Longhorn Manager REST API)",
+            )
+            self.assertTrue(
+                entry.get("podSelector"),
+                "metricsScrapeSources entry must scope podSelector "
+                "(TCP/9500 also serves the Longhorn Manager REST API)",
+            )
+        expected_prometheus_peer = {
+            "namespaceSelector": {
+                "matchLabels": {"kubernetes.io/metadata.name": "monitoring"},
+            },
+            "podSelector": {
+                "matchLabels": {
+                    "app.kubernetes.io/name": "prometheus",
+                    "app.kubernetes.io/instance": "kube-prometheus-stack-prometheus",
+                },
+            },
+        }
+        self.assertIn(
+            expected_prometheus_peer,
+            sources,
+            "Longhorn metricsScrapeSources must allow kube-prometheus-stack-prometheus",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

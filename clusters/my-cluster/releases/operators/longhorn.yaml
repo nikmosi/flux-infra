@@ -30,3 +30,12 @@ spec:
       defaultReplicaCount: 3
       removeSnapshotsDuringFilesystemTrim: "true"
       autoCleanupSystemGeneratedSnapshot: "true"
+    networkPolicies:
+      metricsScrapeSources:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+              app.kubernetes.io/instance: kube-prometheus-stack-prometheus
