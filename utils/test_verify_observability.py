@@ -139,6 +139,33 @@ class VerifyObservabilityTests(unittest.TestCase):
             self.assertTrue(any("duplicate panel IDs" in e for e in errors), errors)
             self.assertTrue(any("grid overlap" in e for e in errors), errors)
 
+    def test_ignores_multiple_null_or_missing_panel_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            panels: list[dict[str, Any]] = [
+                {
+                    "id": None,
+                    "type": "stat",
+                    "title": "A",
+                    "gridPos": {"x": 0, "y": 0, "w": 12, "h": 4},
+                },
+                {
+                    "id": None,
+                    "type": "stat",
+                    "title": "B",
+                    "gridPos": {"x": 12, "y": 0, "w": 12, "h": 4},
+                },
+                {
+                    "type": "stat",
+                    "title": "C",
+                    "gridPos": {"x": 0, "y": 4, "w": 12, "h": 4},
+                },
+            ]
+            _write_yaml(root / "clusters/apps/dash.yaml", _valid_dashboard_cm(panels=panels))
+            _write_yaml(root / "clusters/apps/alerts.yaml", _valid_prometheus_rule())
+            errors = verify_observability(root)
+            self.assertEqual(errors, [])
+
     def test_catches_null_and_non_integer_grid_pos_without_type_error(self) -> None:
         cases = (
             ("null_coord", {"x": None, "y": 0, "w": 12, "h": 4}),
@@ -467,6 +494,115 @@ class VerifyObservabilityTests(unittest.TestCase):
             _write_yaml(root / "clusters/apps/alerts.yaml", _valid_prometheus_rule())
 
             errors = verify_observability(root)
+            self.assertTrue(
+                any(
+                    "Volume Inventory & Capacity" in e and "longhorn_volume_robustness" in e
+                    for e in errors
+                ),
+                errors,
+            )
+            self.assertTrue(
+                any(
+                    "Volume Inventory & Capacity" in e and "longhorn_volume_state" in e
+                    for e in errors
+                ),
+                errors,
+            )
+
+    def test_rejects_split_zero_and_one_longhorn_target_expressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            panels = [
+                {
+                    "id": 1,
+                    "type": "stat",
+                    "title": "Healthy Volumes",
+                    "gridPos": {"x": 0, "y": 1, "w": 3, "h": 3},
+                    "targets": [
+                        {"expr": 'count(longhorn_volume_robustness{state="healthy"} == 0)'},
+                        {"expr": "vector(0) == 1"},
+                    ],
+                },
+                {
+                    "id": 2,
+                    "type": "stat",
+                    "title": "Degraded Volumes",
+                    "gridPos": {"x": 3, "y": 1, "w": 3, "h": 3},
+                    "targets": [
+                        {"expr": 'count(longhorn_volume_robustness{state="degraded"} == 1)'}
+                    ],
+                },
+                {
+                    "id": 3,
+                    "type": "stat",
+                    "title": "Fault Volumes",
+                    "gridPos": {"x": 6, "y": 1, "w": 3, "h": 3},
+                    "targets": [
+                        {"expr": 'count(longhorn_volume_robustness{state="faulted"} == 1)'}
+                    ],
+                },
+                {
+                    "id": 4,
+                    "type": "table",
+                    "title": "Volume Inventory & Capacity",
+                    "gridPos": {"x": 0, "y": 5, "w": 24, "h": 8},
+                    "targets": [
+                        {
+                            "refId": "robustness",
+                            "expr": 'longhorn_volume_robustness{state="healthy"} == 0 '
+                            'or longhorn_volume_robustness{state="degraded"} == 0 '
+                            'or longhorn_volume_robustness{state="faulted"} == 1',
+                        },
+                        {
+                            "refId": "state_a",
+                            "expr": 'longhorn_volume_state{state="attached"} == 0',
+                        },
+                        {
+                            "refId": "state_b",
+                            "expr": 'longhorn_volume_state{state="detached"} == 1',
+                        },
+                        {"expr": "longhorn_node_storage_capacity_bytes"},
+                        {"expr": "longhorn_node_storage_usage_bytes"},
+                        {"expr": "longhorn_volume_read_throughput"},
+                        {"expr": "longhorn_volume_read_iops"},
+                        {"expr": "longhorn_volume_read_latency"},
+                        {"expr": "longhorn_volume_actual_size_bytes"},
+                        {"expr": "longhorn_volume_capacity_bytes"},
+                    ],
+                },
+            ]
+            dashboard = {
+                "title": "Longhorn",
+                "graphTooltip": 1,
+                "refresh": "30s",
+                "templating": {
+                    "list": [
+                        {"name": n}
+                        for n in (
+                            "datasource",
+                            "namespace",
+                            "pvc",
+                            "pv_name",
+                            "recurring_job",
+                            "stale_after",
+                        )
+                    ]
+                },
+                "panels": panels,
+            }
+            cm = _valid_dashboard_cm(
+                "longhorn-grafana-dashboard",
+                dashboard=dashboard,
+                filename="longhorn.json",
+            )
+            _write_yaml(root / "clusters/apps/longhorn-dashboard.yaml", cm)
+            _write_yaml(root / "clusters/apps/alerts.yaml", _valid_prometheus_rule())
+
+            errors = verify_observability(root)
+            self.assertTrue(
+                any("Healthy Volumes" in e for e in errors),
+                errors,
+            )
             self.assertTrue(
                 any(
                     "Volume Inventory & Capacity" in e and "longhorn_volume_robustness" in e
