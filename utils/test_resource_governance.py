@@ -29,7 +29,7 @@ class ResourceGovernanceTests(unittest.TestCase):
     def test_immich_resources_nested_under_containers_main(self) -> None:
         doc = load_doc(APPS_DIR / "immich.yaml", "HelmRelease", "immich")
         values = doc["spec"]["values"]
-        for component in ("server", "machine-learning"):
+        for component in ("server", "valkey", "machine-learning"):
             comp = values[component]
             self.assertNotIn(
                 "resources",

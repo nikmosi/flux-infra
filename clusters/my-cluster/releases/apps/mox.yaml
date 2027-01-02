@@ -210,10 +210,10 @@ spec:
                 while IFS= read -r line || [ -n "$line" ]; do
                   case "$line" in
                     *__SMTP2GO_USERNAME__*)
-                      printf '%s%s%s\n' "${line%%__SMTP2GO_USERNAME__*}" "$SMTP2GO_USERNAME" "${line#*__SMTP2GO_USERNAME__}"
+                      printf '%s%s%s\n' "$${line%%__SMTP2GO_USERNAME__*}" "$SMTP2GO_USERNAME" "$${line#*__SMTP2GO_USERNAME__}"
                       ;;
                     *__SMTP2GO_PASSWORD__*)
-                      printf '%s%s%s\n' "${line%%__SMTP2GO_PASSWORD__*}" "$SMTP2GO_PASSWORD" "${line#*__SMTP2GO_PASSWORD__}"
+                      printf '%s%s%s\n' "$${line%%__SMTP2GO_PASSWORD__*}" "$SMTP2GO_PASSWORD" "$${line#*__SMTP2GO_PASSWORD__}"
                       ;;
                     *)
                       printf '%s\n' "$line"
@@ -241,6 +241,13 @@ spec:
                 secretKeyRef:
                   name: mox-smtp2go-secrets
                   key: password
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
           volumeMounts:
             - name: data
               mountPath: /mox/data
