@@ -394,6 +394,28 @@ def get_pvc_spec(runner: ClusterPort, pvc_name: str) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 #  Manifest builders
 # --------------------------------------------------------------------------- #
+_CONTROLLER_ANNOTATION_PREFIXES = (
+    "kubectl.kubernetes.io/",
+    "pv.kubernetes.io/",
+    "volume.beta.kubernetes.io/",
+    "volume.kubernetes.io/",
+)
+
+
+def _extract_preserved_pvc_metadata(
+    pvc_data: dict[str, Any],
+) -> tuple[dict[str, str], dict[str, str]]:
+    metadata = pvc_data.get("metadata") or {}
+    labels = dict(metadata.get("labels") or {})
+    raw_annotations = metadata.get("annotations") or {}
+    annotations = {
+        k: v
+        for k, v in raw_annotations.items()
+        if not k.startswith(_CONTROLLER_ANNOTATION_PREFIXES)
+    }
+    return labels, annotations
+
+
 def build_pvc_manifest(
     name: str,
     namespace: str,
@@ -402,6 +424,8 @@ def build_pvc_manifest(
     sc: str,
     *,
     volume_name: str | None = None,
+    labels: dict[str, str] | None = None,
+    annotations: dict[str, str] | None = None,
 ) -> str:
     spec: dict[str, Any] = {
         "accessModes": list(access_modes),
@@ -410,13 +434,18 @@ def build_pvc_manifest(
     }
     if volume_name:
         spec["volumeName"] = volume_name
+    metadata: dict[str, Any] = {
+        "name": name,
+        "namespace": namespace,
+    }
+    if labels:
+        metadata["labels"] = dict(labels)
+    if annotations:
+        metadata["annotations"] = dict(annotations)
     manifest: dict[str, Any] = {
         "apiVersion": "v1",
         "kind": "PersistentVolumeClaim",
-        "metadata": {
-            "name": name,
-            "namespace": namespace,
-        },
+        "metadata": metadata,
         "spec": spec,
     }
     return yaml.safe_dump(manifest, sort_keys=False)
@@ -612,6 +641,21 @@ def wait_for_migrator(
     )
 
 
+def _ensure_temp_pvc_absent(runner: ClusterPort, temp_pvc: str, ns: str) -> None:
+    res = runner.kubectl(["get", "pvc", temp_pvc, "-n", ns], capture=True, check=False)
+    if res.returncode == 0:
+        raise RuntimeError(
+            f"Временный PVC {temp_pvc} уже существует в namespace {ns}. "
+            "Чтобы избежать повторного использования грязных данных после прерванной миграции, "
+            f"удалите его вручную и повторите запуск: kubectl delete pvc {temp_pvc} -n {ns}"
+        )
+    stderr = (res.stderr or "").strip()
+    if "notfound" not in stderr.lower() and "not found" not in stderr.lower():
+        raise RuntimeError(
+            f"Не удалось проверить наличие временного PVC {temp_pvc} в namespace {ns}: {stderr}"
+        )
+
+
 def migrate_pvc(
     runner: ClusterPort,
     pvc_name: str,
@@ -668,6 +712,8 @@ def migrate_pvc(
         return
 
     temp_pvc = f"{pvc_name}-longhorn"
+    if not runner.dry_run:
+        _ensure_temp_pvc_absent(runner, temp_pvc, ns)
     wl_selector: str | None = None
     wl_uid, wl_gid = 1000, 1000
     wl_fs_group: int | None = 1000
@@ -784,8 +830,16 @@ def migrate_pvc(
 
     # --- Шаг 9 ---
     step(9, total_steps, f"Создание PVC {pvc_name} ({target_sc})")
+    source_labels, source_annotations = _extract_preserved_pvc_metadata(pvc_data)
     new_manifest = build_pvc_manifest(
-        pvc_name, ns, target_size, access_modes, target_sc, volume_name=pv_name
+        pvc_name,
+        ns,
+        target_size,
+        access_modes,
+        target_sc,
+        volume_name=pv_name,
+        labels=source_labels,
+        annotations=source_annotations,
     )
     runner.apply_manifest(new_manifest, title=f"PVC {pvc_name}")
     log("INFO", f"Ожидание PVC {pvc_name} -> Bound...")
