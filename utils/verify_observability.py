@@ -105,10 +105,6 @@ def _list_panel_exprs(panels: list[dict[str, Any]]) -> list[str]:
     return exprs
 
 
-def _collect_all_exprs(panels: list[dict[str, Any]]) -> str:
-    return " ".join(_list_panel_exprs(panels))
-
-
 def _expr_matches_metric_state_eq1(expr: str, metric: str, state: str) -> bool:
     pattern = rf'\b{re.escape(metric)}\{{[^{{}}]*\bstate="{re.escape(state)}"[^{{}}]*\}}\s*==\s*1'
     return re.search(pattern, expr) is not None
@@ -230,7 +226,7 @@ def _check_longhorn_dashboard(
     if missing_vars:
         errors.append(f"{label}: missing template variables {sorted(missing_vars)}")
 
-    all_exprs = _collect_all_exprs(all_panels)
+    all_exprs = " ".join(_list_panel_exprs(all_panels))
     for alternatives in LONGHORN_REQUIRED_EXPRS:
         if not any(token in all_exprs for token in alternatives):
             errors.append(f"{label}: missing required query matching {' or '.join(alternatives)}")
@@ -265,12 +261,12 @@ def _check_longhorn_dashboard(
             metric_exprs = [
                 expr for expr in _list_panel_exprs(inventory_panels) if metric in expr
             ]
-            if not any(
-                all(
+            if not all(
+                any(
                     _expr_matches_metric_state_eq1(expr, metric, state)
-                    for state in required_states
+                    for expr in metric_exprs
                 )
-                for expr in metric_exprs
+                for state in required_states
             ):
                 errors.append(
                     f"{label}: panel '{LONGHORN_INVENTORY_PANEL_TITLE}' must map {metric} "

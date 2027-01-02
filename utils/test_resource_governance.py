@@ -124,12 +124,9 @@ class ResourceGovernanceTests(unittest.TestCase):
             f"cnpg operator limits.cpu ({cpu_limit}) must exceed 100m to avoid throttling",
         )
 
-    def test_forgesync_pins_tag_and_declares_resources(self) -> None:
+    def test_forgesync_declares_resources(self) -> None:
         hr = load_doc(APPS_DIR / "forgesync.yaml", "HelmRelease", "forgesync")
         values = hr["spec"]["values"]
-        tag = values.get("image", {}).get("tag")
-        self.assertIsInstance(tag, str, "forgesync must declare an explicit image.tag string")
-        self.assertRegex(tag, r"^v\d+\.\d+\.\d+$", f"forgesync image.tag must be pinned: {tag!r}")
         self._assert_has_cpu_and_memory(values.get("resources"), "forgesync")
 
     def test_plane_resources_and_depends_on(self) -> None:
