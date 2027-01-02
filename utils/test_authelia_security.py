@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,10 @@ from manifest_test_helpers import load_doc
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 AUTHELIA_MANIFEST = REPO_ROOT / "clusters" / "my-cluster" / "releases" / "apps" / "authelia.yaml"
+CILIUM_MANIFEST = (
+    REPO_ROOT / "clusters" / "my-cluster" / "infrastructure" / "cilium" / "cilium-helmrelease.yaml"
+)
+ZOT_MANIFEST = REPO_ROOT / "clusters" / "my-cluster" / "releases" / "apps" / "zot.yaml"
 
 EXPECTED_GEMINI_SPARK_REDIRECT_URIS = [
     "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-${GOOGLE_ACCOUNT_ID}-mcp-homebox_xinfra_ru",
@@ -85,6 +90,40 @@ class AutheliaSecurityTests(unittest.TestCase):
             self.assertTrue(
                 reset_disabled,
                 "password_reset.disable must be true while SMTP notifier is disabled",
+            )
+
+    def test_ldap_traffic_is_encrypted_in_transit(self) -> None:
+        cilium_release = load_doc(CILIUM_MANIFEST, "HelmRelease", "cilium")
+        encryption = cilium_release["spec"]["values"].get("encryption", {})
+        cilium_wg_enabled = (
+            encryption.get("enabled") is True and encryption.get("type") == "wireguard"
+        )
+
+        authelia_ldap = _authelia_config()["authentication_backend"]["ldap"]
+        self.assertIsNot(
+            authelia_ldap.get("tls", {}).get("skip_verify"),
+            True,
+            "Authelia LDAP must not disable TLS certificate verification",
+        )
+        authelia_plaintext = str(authelia_ldap.get("address", "")).startswith(
+            "ldap://"
+        ) and not authelia_ldap.get("start_tls", False)
+
+        zot_release = load_doc(ZOT_MANIFEST, "HelmRelease", "zot")
+        zot_config = json.loads(zot_release["spec"]["values"]["configFiles"]["config.json"])
+        zot_ldap = zot_config["http"]["auth"]["ldap"]
+        self.assertIsNot(
+            zot_ldap.get("skipVerify"),
+            True,
+            "Zot LDAP must not disable TLS certificate verification",
+        )
+        zot_plaintext = zot_ldap.get("insecure") is True and not zot_ldap.get("startTLS", False)
+
+        if authelia_plaintext or zot_plaintext:
+            self.assertTrue(
+                cilium_wg_enabled,
+                "Cilium WireGuard pod-to-pod encryption must be enabled while Authelia or Zot "
+                "uses plaintext LDAP",
             )
 
 

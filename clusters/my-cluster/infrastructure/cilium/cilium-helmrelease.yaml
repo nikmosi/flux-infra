@@ -41,5 +41,10 @@ spec:
     enableIPv4Masquerade: true
     bgpControlPlane:
       enabled: true
+    # Encrypt inter-node pod-to-pod traffic (incl. Authelia/Zot <-> LLDAP) via WireGuard.
+    # Requires UDP 51871 open between cluster nodes (configured in nix-infra).
+    encryption:
+      enabled: true
+      type: wireguard
     operator:
       replicas: 1

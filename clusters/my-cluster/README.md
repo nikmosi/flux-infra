@@ -27,7 +27,7 @@ clusters/my-cluster/
 ## Порядок применения (depends_on)
 
 1. `sources` — каталог helm-repositories, git-repositories, image-automation
-2. `infrastructure` — cilium (BGP CR могут кратковременно падать при cold-bootstrap до появления CRD Cilium — Flux повторяет попытку), namespaces, storageclasses, traefik HelmRelease, flux-operator (`dependsOn: sources`, `timeout: 10m0s`)
+2. `infrastructure` — cilium (BGP CR могут кратковременно падать при cold-bootstrap до появления CRD Cilium — Flux повторяет попытку; включено шифрование inter-node pod-to-pod трафика через WireGuard, `encryption.enabled: true`, `type: wireguard`, UDP `51871`, защищает в том числе LDAP между Authelia, Zot и LLDAP), namespaces, storageclasses, traefik HelmRelease, flux-operator (`dependsOn: sources`, `timeout: 10m0s`)
 3. `releases` — cert-manager, reflector (`dependsOn: infrastructure, sources`)
 4. `secrets` — SOPS-зашифрованные секреты (`dependsOn: infrastructure`)
 5. `traefik-configs` — Traefik Middleware, TLSOption (`mtls-strict`) и IngressRoute для Flux Web UI (`dependsOn: infrastructure, secrets`)
