@@ -54,18 +54,31 @@ class ResourceGovernanceTests(unittest.TestCase):
     def test_cnpg_clusters_have_resources_and_backup_retention(self) -> None:
         lab = load_doc(APPS_DIR / "cnpg.yaml", "Cluster", "lab-postgres")
         self._assert_has_cpu_and_memory(lab["spec"].get("resources"), "lab-postgres")
-        self.assertEqual(lab["spec"].get("backup", {}).get("retentionPolicy"), "30d")
+        self.assertNotIn("barmanObjectStore", lab["spec"].get("backup", {}))
+        self.assertNotIn("retentionPolicy", lab["spec"].get("backup", {}))
+        lab_store = load_doc(APPS_DIR / "cnpg.yaml", "ObjectStore", "lab-postgres-store")
+        self.assertEqual(lab_store["spec"].get("retentionPolicy"), "30d")
 
         immich = load_doc(APPS_DIR / "immich-postgres.yaml", "Cluster", "immich-postgres")
         self._assert_has_cpu_and_memory(immich["spec"].get("resources"), "immich-postgres")
-        self.assertEqual(immich["spec"].get("backup", {}).get("retentionPolicy"), "30d")
+        self.assertNotIn("barmanObjectStore", immich["spec"].get("backup", {}))
+        self.assertNotIn("retentionPolicy", immich["spec"].get("backup", {}))
+        immich_store = load_doc(
+            APPS_DIR / "immich-postgres.yaml",
+            "ObjectStore",
+            "immich-postgres-store",
+        )
+        self.assertEqual(immich_store["spec"].get("retentionPolicy"), "30d")
 
     def test_immich_postgres_barman_matches_lab_postgres_and_documents_superuser(self) -> None:
-        lab = load_doc(APPS_DIR / "cnpg.yaml", "Cluster", "lab-postgres")
-        immich = load_doc(APPS_DIR / "immich-postgres.yaml", "Cluster", "immich-postgres")
-
-        lab_store = lab["spec"]["backup"]["barmanObjectStore"]
-        immich_store = immich["spec"]["backup"]["barmanObjectStore"]
+        lab_store = load_doc(APPS_DIR / "cnpg.yaml", "ObjectStore", "lab-postgres-store")["spec"][
+            "configuration"
+        ]
+        immich_store = load_doc(
+            APPS_DIR / "immich-postgres.yaml",
+            "ObjectStore",
+            "immich-postgres-store",
+        )["spec"]["configuration"]
 
         self.assertEqual(
             immich_store.get("s3Credentials", {}).get("region"),
@@ -94,6 +107,59 @@ class ResourceGovernanceTests(unittest.TestCase):
                 "superuser",
                 "\n".join(line for line in text.splitlines() if line.lstrip().startswith("#")),
                 "immich-postgres superuser: true must be documented with a comment explaining why",
+            )
+
+    def test_cnpg_clusters_use_barman_plugin_and_explicit_podmonitors(self) -> None:
+        cases = (
+            (
+                APPS_DIR / "cnpg.yaml",
+                "lab-postgres",
+                "lab-postgres-store",
+                "lab-postgres-backup",
+                "lab-postgres-metrics",
+            ),
+            (
+                APPS_DIR / "immich-postgres.yaml",
+                "immich-postgres",
+                "immich-postgres-store",
+                "immich-postgres-backup",
+                "immich-postgres-metrics",
+            ),
+        )
+        for path, cluster_name, store_name, backup_name, monitor_name in cases:
+            self.assertNotEqual(monitor_name, cluster_name)
+            cluster = load_doc(path, "Cluster", cluster_name)
+            self.assertIs(cluster["spec"].get("monitoring", {}).get("enablePodMonitor"), False)
+
+            plugins = cluster["spec"].get("plugins", [])
+            self.assertIn(
+                {
+                    "name": "barman-cloud.cloudnative-pg.io",
+                    "isWALArchiver": True,
+                    "parameters": {"barmanObjectName": store_name},
+                },
+                plugins,
+            )
+
+            backup = load_doc(path, "ScheduledBackup", backup_name)
+            self.assertEqual(backup["spec"].get("method"), "plugin")
+            self.assertEqual(
+                backup["spec"].get("pluginConfiguration"),
+                {"name": "barman-cloud.cloudnative-pg.io"},
+            )
+
+            monitor = load_doc(path, "PodMonitor", monitor_name)
+            self.assertEqual(monitor["metadata"].get("namespace"), "database")
+            self.assertEqual(
+                monitor["spec"].get("selector", {}).get("matchLabels"),
+                {
+                    "cnpg.io/cluster": cluster_name,
+                    "cnpg.io/podRole": "instance",
+                },
+            )
+            self.assertIn(
+                {"port": "metrics"},
+                monitor["spec"].get("podMetricsEndpoints", []),
             )
 
     def test_immich_postgres_initdb_uses_immich_db_user_secret(self) -> None:
@@ -148,6 +214,17 @@ class ResourceGovernanceTests(unittest.TestCase):
             millicores,
             100,
             f"cnpg operator limits.cpu ({cpu_limit}) must exceed 100m to avoid throttling",
+        )
+
+    def test_plugin_barman_cloud_declares_resources(self) -> None:
+        hr = load_doc(
+            OPERATORS_DIR / "plugin-barman-cloud.yaml",
+            "HelmRelease",
+            "plugin-barman-cloud",
+        )
+        self._assert_has_cpu_and_memory(
+            hr["spec"].get("values", {}).get("resources"),
+            "plugin-barman-cloud",
         )
 
     def test_forgesync_declares_resources(self) -> None:

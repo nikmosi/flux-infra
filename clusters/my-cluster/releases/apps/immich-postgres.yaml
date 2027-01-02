@@ -85,31 +85,43 @@ spec:
       max_connections: "100"
 
   monitoring:
-    enablePodMonitor: true
+    enablePodMonitor: false
 
-  backup:
-    retentionPolicy: "30d"
-    barmanObjectStore:
-      destinationPath: s3://${TIMEWEB_S3_BUCKET}/immich-cnpg
-      endpointURL: https://s3.twcstorage.ru
-      s3Credentials:
-        accessKeyId:
-          name: immich-s3-backup-creds
-          key: ACCESS_KEY_ID
-        secretAccessKey:
-          name: immich-s3-backup-creds
-          key: SECRET_ACCESS_KEY
-        # immich-s3-backup-creds lacks a REGION key; both CNPG clusters share
-        # s3://${TIMEWEB_S3_BUCKET} on Timeweb S3, so reuse cnpg-s3-backup-creds.
-        region:
-          name: cnpg-s3-backup-creds
-          key: REGION
-      wal:
-        compression: gzip
-        maxParallel: 2
-      data:
-        compression: gzip
-        jobs: 2
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: immich-postgres-store
+
+---
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: immich-postgres-store
+  namespace: database
+spec:
+  retentionPolicy: "30d"
+  configuration:
+    destinationPath: s3://${TIMEWEB_S3_BUCKET}/immich-cnpg
+    endpointURL: https://s3.twcstorage.ru
+    s3Credentials:
+      accessKeyId:
+        name: immich-s3-backup-creds
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: immich-s3-backup-creds
+        key: SECRET_ACCESS_KEY
+      # immich-s3-backup-creds lacks a REGION key; both CNPG clusters share
+      # s3://${TIMEWEB_S3_BUCKET} on Timeweb S3, so reuse cnpg-s3-backup-creds.
+      region:
+        name: cnpg-s3-backup-creds
+        key: REGION
+    wal:
+      compression: gzip
+      maxParallel: 2
+    data:
+      compression: gzip
+      jobs: 2
 
 ---
 apiVersion: postgresql.cnpg.io/v1
@@ -120,5 +132,22 @@ metadata:
 spec:
   schedule: "0 0 3 * * *"
   backupOwnerReference: self
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
   cluster:
     name: immich-postgres
+
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: immich-postgres-metrics
+  namespace: database
+spec:
+  selector:
+    matchLabels:
+      cnpg.io/cluster: immich-postgres
+      cnpg.io/podRole: instance
+  podMetricsEndpoints:
+    - port: metrics

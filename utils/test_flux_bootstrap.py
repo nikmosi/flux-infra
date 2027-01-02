@@ -22,6 +22,7 @@ EXPECTED_CLUSTER_TRAEFIK_CRS = {
 }
 PLATFORM_OPERATOR_RELEASES = {
     ("database", "cnpg"),
+    ("database", "plugin-barman-cloud"),
     ("longhorn-system", "longhorn"),
     ("monitoring", "kube-prometheus-stack"),
 }
@@ -29,6 +30,7 @@ PLATFORM_OPERATOR_CR_KINDS = {
     "Cluster",
     "Database",
     "DatabaseRole",
+    "ObjectStore",
     "ScheduledBackup",
     "BackupTarget",
     "RecurringJob",
@@ -304,6 +306,10 @@ class FluxColdBootstrapTests(unittest.TestCase):
         self.assertIn(
             {"name": "kube-prometheus-stack", "namespace": "monitoring"},
             operator_hrs[("database", "cnpg")]["spec"].get("dependsOn", []),
+        )
+        self.assertIn(
+            {"name": "cnpg", "namespace": "database"},
+            operator_hrs[("database", "plugin-barman-cloud")]["spec"].get("dependsOn", []),
         )
 
         for key, hr in operator_hrs.items():
